@@ -1,0 +1,1271 @@
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import {
+  Bell,
+  Check,
+  ChevronRight,
+  CircleUserRound,
+  Clock3,
+  Coffee,
+  History,
+  Keyboard,
+  LogOut,
+  Moon,
+  NotebookText,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Settings,
+  SkipForward,
+  Sun,
+  ListTodo,
+  Trash2,
+  Upload,
+  Volume2,
+  X,
+} from 'lucide-react'
+import type { Session } from '@supabase/supabase-js'
+import { isSupabaseConfigured, supabase } from './lib/supabase'
+
+type Mode = 'focus' | 'short' | 'long'
+type Theme = 'dark' | 'light'
+
+interface FocusCategory {
+  id: string
+  name: string
+  color: string
+}
+
+interface SettingsState {
+  focus: number
+  short: number
+  long: number
+  sound: boolean
+  soundName: 'bowl' | 'bell' | 'chime' | 'soft' | 'custom'
+  soundData: string
+  notifications: boolean
+  theme: Theme
+  dailyGoal: number
+  autoStart: boolean
+  tasksWidget: boolean
+  notesWidget: boolean
+  categories: FocusCategory[]
+}
+
+const defaults: SettingsState = {
+  focus: 25,
+  short: 5,
+  long: 15,
+  sound: true,
+  soundName: 'soft',
+  soundData: '',
+  notifications: true,
+  theme: 'light',
+  dailyGoal: 8,
+  autoStart: false,
+  tasksWidget: false,
+  notesWidget: false,
+  categories: [
+    { id: 'work', name: 'Work', color: '#ef7754' },
+    { id: 'study', name: 'Study', color: '#78a58a' },
+    { id: 'personal', name: 'Personal', color: '#7d8fc7' },
+  ],
+}
+
+function readSettings(): SettingsState {
+  try {
+    const saved = { ...defaults, ...JSON.parse(localStorage.getItem('pomofree-settings') || '{}') } as SettingsState
+    if (!['bowl', 'bell', 'chime', 'soft', 'custom'].includes(saved.soundName)) saved.soundName = 'soft'
+    if (!Array.isArray(saved.categories) || saved.categories.length === 0) saved.categories = defaults.categories
+    return saved
+  } catch {
+    return defaults
+  }
+}
+
+function formatTime(seconds: number) {
+  const minutes = Math.floor(seconds / 60)
+  const secs = seconds % 60
+  return `${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+}
+
+interface PomodoroSession {
+  date: string
+  completedAt: string
+  startedAt?: string
+  duration: number
+  task: string
+  kind: Mode
+  status?: 'complete' | 'partial' | 'live'
+  categoryId?: string
+}
+
+interface PomodoroTask {
+  id: string
+  text: string
+  completed: boolean
+  categoryId?: string
+}
+
+function readSessions(): PomodoroSession[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem('pomofree-sessions') || '[]') as PomodoroSession[]
+    return saved.map((item) => ({
+      ...item,
+      status: item.status || 'complete',
+      startedAt: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+    }))
+  } catch {
+    return []
+  }
+}
+
+function readTasks(): PomodoroTask[] {
+  try {
+    return JSON.parse(localStorage.getItem('pomofree-tasks') || '[]') as PomodoroTask[]
+  } catch {
+    return []
+  }
+}
+
+function getNotificationStatus() {
+  if (!('Notification' in window)) return 'Notifications unavailable'
+  if (Notification.permission === 'granted') return 'Notifications active'
+  if (Notification.permission === 'denied') return 'Notifications blocked'
+  return 'Enable notifications'
+}
+
+function getFocusStreak(sessions: PomodoroSession[]) {
+  const dates = new Set(sessions.map((item) => item.date))
+  let streak = 0
+  const cursor = new Date()
+
+  while (dates.has(cursor.toISOString().slice(0, 10))) {
+    streak += 1
+    cursor.setDate(cursor.getDate() - 1)
+  }
+  return streak
+}
+
+async function playBell(settings: SettingsState) {
+  if (settings.soundName === 'custom' && settings.soundData) {
+    const audio = new Audio(settings.soundData)
+    await audio.play()
+    return
+  }
+
+  const context = new AudioContext()
+  const now = context.currentTime
+
+  if (settings.soundName === 'bowl') {
+    const gain = context.createGain()
+    gain.gain.setValueAtTime(0.0001, now)
+    gain.gain.exponentialRampToValueAtTime(0.13, now + 0.04)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2)
+    gain.connect(context.destination)
+
+    ;[174, 261.63, 348.83, 523.25].forEach((frequency, index) => {
+      const oscillator = context.createOscillator()
+      oscillator.type = 'sine'
+      oscillator.frequency.setValueAtTime(frequency * (1 + index * 0.0015), now)
+      oscillator.detune.setValueAtTime(index % 2 === 0 ? -3 : 3, now)
+      oscillator.connect(gain)
+      oscillator.start(now)
+      oscillator.stop(now + 3.25)
+    })
+    return
+  }
+
+  const oscillator = context.createOscillator()
+  const gain = context.createGain()
+  oscillator.type = settings.soundName === 'soft' ? 'sine' : 'triangle'
+  const frequencies = settings.soundName === 'chime'
+    ? [523, 659, 784]
+    : settings.soundName === 'soft'
+      ? [440, 440]
+      : [660, 880]
+  gain.gain.setValueAtTime(0.0001, now)
+  gain.gain.exponentialRampToValueAtTime(0.16, now + 0.02)
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9)
+
+  frequencies.forEach((frequency, index) => {
+    oscillator.frequency.setValueAtTime(frequency, now + index * 0.28)
+  })
+  oscillator.connect(gain)
+  gain.connect(context.destination)
+  oscillator.start()
+  oscillator.stop(now + 0.95)
+}
+
+function App() {
+  const [settings, setSettings] = useState<SettingsState>(readSettings)
+  const [mode, setMode] = useState<Mode>('focus')
+  const [remaining, setRemaining] = useState(settings.focus * 60)
+  const [running, setRunning] = useState(false)
+  const [endAt, setEndAt] = useState<number | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
+  const [toast, setToast] = useState('')
+  const toastTimeoutRef = useRef<number | null>(null)
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  const [sessionDraft, setSessionDraft] = useState<PomodoroSession | null>(null)
+  const [resetArmed, setResetArmed] = useState(false)
+  const resetTimerRef = useRef<number | null>(null)
+  const [session, setSession] = useState<Session | null>(null)
+  const [email, setEmail] = useState('')
+  const [authMessage, setAuthMessage] = useState('')
+  const [task, setTask] = useState(() => localStorage.getItem('pomofree-task') || '')
+  const [selectedCategoryId, setSelectedCategoryId] = useState(
+    () => localStorage.getItem('pomofree-category') || 'work',
+  )
+  const [notes, setNotes] = useState(() => localStorage.getItem('pomofree-notes') || '')
+  const [tasks, setTasks] = useState<PomodoroTask[]>(readTasks)
+  const [newTask, setNewTask] = useState('')
+  const [sessions, setSessions] = useState<PomodoroSession[]>(readSessions)
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(() =>
+    readSessions().find((item) => item.status === 'live')?.completedAt || null,
+  )
+  const [completedToday, setCompletedToday] = useState(() => {
+    const saved = readSessions()
+    const today = new Date().toISOString().slice(0, 10)
+    return saved.filter((item) => item.date === today && item.status !== 'partial').length
+  })
+  const completionHandled = useRef(false)
+
+  const duration = settings[mode] * 60
+  const progress = duration > 0 ? ((duration - remaining) / duration) * 100 : 0
+  const accent = mode === 'focus' ? '#ef7754' : '#78a58a'
+  const focusStreak = getFocusStreak(sessions)
+  const ringStyle = {
+    '--progress': `${progress * 3.6}deg`,
+    '--accent': accent,
+  } as CSSProperties
+
+  const changeMode = useCallback((nextMode: Mode) => {
+    if (mode === 'focus' && nextMode !== 'focus') recordInterruptedSession()
+    haptic(6)
+    setMode(nextMode)
+    setRunning(false)
+    setEndAt(null)
+    setRemaining(settings[nextMode] * 60)
+  }, [settings, mode, liveSessionId, sessions, task, remaining, duration])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme
+    localStorage.setItem('pomofree-settings', JSON.stringify(settings))
+  }, [settings])
+
+  useEffect(() => {
+    localStorage.setItem('pomofree-task', task)
+  }, [task])
+
+  useEffect(() => {
+    localStorage.setItem('pomofree-notes', notes)
+  }, [notes])
+
+  useEffect(() => {
+    localStorage.setItem('pomofree-tasks', JSON.stringify(tasks))
+  }, [tasks])
+
+  useEffect(() => {
+    localStorage.setItem('pomofree-category', selectedCategoryId)
+  }, [selectedCategoryId])
+
+  useEffect(() => {
+    if (!supabase) return
+    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+    })
+    return () => subscription.unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    document.title = running ? `${formatTime(remaining)} · Pomofree` : 'Pomofree'
+  }, [remaining, running])
+
+  useEffect(() => {
+    if (!running || !endAt) return
+    const tick = () => setRemaining(Math.max(0, Math.ceil((endAt - Date.now()) / 1000)))
+    const interval = window.setInterval(tick, 250)
+    return () => window.clearInterval(interval)
+  }, [running, endAt])
+
+  useEffect(() => {
+    if (!running || !liveSessionId) return
+    const updateLive = () => {
+      setSessions((current) => {
+        const next = current.map((item) => {
+          if (item.completedAt !== liveSessionId) return item
+          const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(item.startedAt || item.completedAt).getTime()) / 1000))
+          return { ...item, duration: Math.floor(elapsedSeconds / 60) }
+        })
+        localStorage.setItem('pomofree-sessions', JSON.stringify(next))
+        return next
+      })
+    }
+    updateLive()
+    const interval = window.setInterval(updateLive, 1000)
+    return () => window.clearInterval(interval)
+  }, [running, liveSessionId])
+
+  useEffect(() => {
+    if (remaining !== 0 || !running || completionHandled.current) return
+    completionHandled.current = true
+    setRunning(false)
+    setEndAt(null)
+
+    if (mode === 'focus') {
+      const date = new Date().toISOString()
+      const today = date.slice(0, 10)
+      const nextSession: PomodoroSession = {
+        date: today,
+        completedAt: date,
+        startedAt: new Date(Date.now() - settings.focus * 60_000).toISOString(),
+        duration: settings.focus,
+        task,
+        kind: 'focus',
+        status: 'complete',
+        categoryId: selectedCategoryId,
+      }
+      const next = [...sessions, nextSession]
+      const nextWithoutLive = next.filter((item) => item.status !== 'live')
+      const withCompleted = [...nextWithoutLive, nextSession]
+      localStorage.setItem('pomofree-sessions', JSON.stringify(withCompleted))
+      setSessions(withCompleted)
+      setCompletedToday(withCompleted.filter((item) => item.date === today && item.status !== 'partial').length)
+      setLiveSessionId(null)
+      if (session && supabase) {
+        void supabase.from('pomodoro_sessions').insert({
+          user_id: session.user.id,
+          kind: 'focus',
+          started_at: new Date(Date.now() - settings.focus * 60_000).toISOString(),
+          completed_at: date,
+          duration_seconds: settings.focus * 60,
+          task,
+        })
+      }
+    }
+
+    if (settings.sound) void playBell(settings)
+    if (settings.notifications && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(mode === 'focus' ? 'Focus session complete' : 'Break complete', {
+        body: mode === 'focus' ? 'Time for a well-earned break.' : 'Ready to focus again?',
+      })
+    }
+
+    window.setTimeout(() => {
+      let nextMode: Mode = 'focus'
+      if (mode === 'focus') {
+        const nextCount = completedToday + 1
+        nextMode = nextCount % 4 === 0 ? 'long' : 'short'
+      }
+      setMode(nextMode)
+      setRemaining(settings[nextMode] * 60)
+      setRunning(settings.autoStart)
+      setEndAt(settings.autoStart ? Date.now() + settings[nextMode] * 60_000 : null)
+      completionHandled.current = false
+    }, 650)
+  }, [remaining, running, mode, settings, session, task, completedToday, sessions, changeMode])
+
+  function toggleTimer() {
+    if (running) {
+      haptic(8)
+      showFeedback('Timer paused')
+      setRunning(false)
+      setEndAt(null)
+      return
+    }
+    const seconds = remaining <= 0 ? duration : remaining
+    if (remaining <= 0) setRemaining(duration)
+    if (mode === 'focus') {
+      const existingLive = liveSessionId
+        ? sessions.find((item) => item.completedAt === liveSessionId && item.status === 'live')
+        : undefined
+      if (!existingLive) {
+        const startedAt = new Date().toISOString()
+        const live: PomodoroSession = {
+          date: startedAt.slice(0, 10),
+          completedAt: startedAt,
+          startedAt,
+          duration: 0,
+          task,
+          kind: 'focus',
+          status: 'live',
+          categoryId: selectedCategoryId,
+        }
+        const next = [...sessions, live]
+        saveSessions(next)
+        setLiveSessionId(startedAt)
+      }
+    }
+    setEndAt(Date.now() + seconds * 1000)
+    setRunning(true)
+    haptic(12)
+    showFeedback(mode === 'focus' ? 'Focus started' : 'Break started')
+  }
+
+  function resetTimer() {
+    recordInterruptedSession()
+    haptic(8)
+    showFeedback('Timer reset')
+    setRunning(false)
+    setEndAt(null)
+    setRemaining(duration)
+  }
+
+  function skipInterval() {
+    recordInterruptedSession()
+    haptic([8, 40, 8])
+    showFeedback('Interval skipped')
+    if (settings.sound) void playBell(settings)
+    const nextMode: Mode = mode === 'focus' ? 'short' : 'focus'
+    setMode(nextMode)
+    setRemaining(settings[nextMode] * 60)
+    setRunning(settings.autoStart)
+    setEndAt(settings.autoStart ? Date.now() + settings[nextMode] * 60_000 : null)
+  }
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      const target = event.target as HTMLElement
+      if (target.matches('input, textarea, select') || event.metaKey || event.ctrlKey || event.altKey) return
+
+      if (event.code === 'Space') {
+        event.preventDefault()
+        if (running) {
+          setRunning(false)
+          setEndAt(null)
+        } else {
+          const seconds = remaining <= 0 ? duration : remaining
+          setEndAt(Date.now() + seconds * 1000)
+          setRunning(true)
+        }
+      } else if (event.key.toLowerCase() === 'r') {
+        setRunning(false)
+        setEndAt(null)
+        setRemaining(duration)
+      } else if (event.key.toLowerCase() === 's') {
+        skipInterval()
+      } else if (event.key === '1') {
+        changeMode('focus')
+      } else if (event.key === '2') {
+        changeMode('short')
+      } else if (event.key === '3') {
+        changeMode('long')
+      }
+    }
+
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [running, remaining, duration, mode, settings, changeMode])
+
+  async function requestNotifications() {
+    if (!('Notification' in window)) return
+    const permission = await Notification.requestPermission()
+    setSettings((current) => ({
+      ...current,
+      notifications: permission === 'granted',
+    }))
+  }
+
+  async function signInWithEmail(event: FormEvent) {
+    event.preventDefault()
+    if (!supabase) return
+    setAuthMessage('')
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.origin },
+    })
+    setAuthMessage(error ? error.message : 'Check your email for the sign-in link.')
+  }
+
+  async function signInWithGoogle() {
+    if (!supabase) return
+    await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    })
+  }
+
+  async function signOut() {
+    await supabase?.auth.signOut()
+  }
+
+  function saveSessions(next: PomodoroSession[]) {
+    localStorage.setItem('pomofree-sessions', JSON.stringify(next))
+    setSessions(next)
+    const today = new Date().toISOString().slice(0, 10)
+    setCompletedToday(next.filter((item) =>
+      item.date === today && item.status !== 'partial' && item.status !== 'live',
+    ).length)
+  }
+
+  function recordInterruptedSession() {
+    if (mode !== 'focus') return
+    const live = liveSessionId
+      ? sessions.find((item) => item.completedAt === liveSessionId && item.status === 'live')
+      : undefined
+    if (!live) return
+    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(live.startedAt || live.completedAt).getTime()) / 1000))
+    const elapsedMinutes = Math.floor(elapsedSeconds / 60)
+    const completedAt = new Date().toISOString()
+    if (elapsedSeconds < 1) {
+      saveSessions(sessions.filter((item) => item.completedAt !== live.completedAt))
+    } else {
+      const nextSession: PomodoroSession = {
+        date: completedAt.slice(0, 10),
+        completedAt,
+        startedAt: live.startedAt,
+        duration: Math.max(1, elapsedMinutes),
+        task: live.task || task,
+        kind: 'focus',
+        status: 'partial',
+        categoryId: live.categoryId || selectedCategoryId,
+      }
+      saveSessions([
+        ...sessions.filter((item) => item.completedAt !== live.completedAt),
+        nextSession,
+      ])
+    }
+    setLiveSessionId(null)
+  }
+
+  function beginEditSession(item: PomodoroSession) {
+    setEditingSessionId(item.completedAt)
+    setSessionDraft({
+      ...item,
+      completedAt: new Date(item.completedAt).toISOString().slice(0, 16),
+    })
+  }
+
+  function saveEditedSession() {
+    if (!sessionDraft || !editingSessionId) return
+    const completedAt = new Date(sessionDraft.completedAt).toISOString()
+    const duration = Math.max(1, Math.min(180, Number(sessionDraft.duration) || 1))
+    const updated: PomodoroSession = {
+      ...sessionDraft,
+      completedAt,
+      startedAt: new Date(new Date(completedAt).getTime() - duration * 60_000).toISOString(),
+      date: completedAt.slice(0, 10),
+      duration,
+    }
+    saveSessions(editingSessionId === 'new'
+      ? [...sessions, updated]
+      : sessions.map((item) => item.completedAt === editingSessionId ? updated : item),
+    )
+    setEditingSessionId(null)
+    setSessionDraft(null)
+  }
+
+  function haptic(pattern: number | number[] = 12) {
+    if ('vibrate' in navigator) navigator.vibrate(pattern)
+  }
+
+  function showFeedback(message: string) {
+    setToast(message)
+    if (toastTimeoutRef.current) window.clearTimeout(toastTimeoutRef.current)
+    toastTimeoutRef.current = window.setTimeout(() => setToast(''), 1800)
+  }
+
+  function resetAllLocalData() {
+    Object.keys(localStorage).forEach((key) => {
+      if (key.startsWith('pomofree-')) localStorage.removeItem(key)
+    })
+    setSettings(defaults)
+    setTask('')
+    setNotes('')
+    setTasks([])
+    setSessions([])
+    setCompletedToday(0)
+    setMode('focus')
+    setRemaining(defaults.focus * 60)
+    setRunning(false)
+    setEndAt(null)
+    setResetArmed(false)
+    setResetConfirmOpen(false)
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current)
+    haptic([20, 40, 20])
+    showFeedback('All local data reset')
+  }
+
+  function handleResetTap() {
+    haptic(8)
+    setResetConfirmOpen(true)
+    setResetArmed(false)
+  }
+
+  function handleConfirmResetTap() {
+    haptic(resetArmed ? [20, 40, 20] : 10)
+    if (!resetArmed) {
+      setResetArmed(true)
+      resetTimerRef.current = window.setTimeout(() => setResetArmed(false), 3000)
+      return
+    }
+    resetAllLocalData()
+  }
+
+  async function uploadCustomSound(file: File) {
+    if (file.size > 1024 * 1024) {
+      window.alert('Please choose an audio file smaller than 1 MB.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      setSettings((current) => ({
+        ...current,
+        sound: true,
+        soundName: 'custom',
+        soundData: String(reader.result || ''),
+      }))
+    }
+    reader.readAsDataURL(file)
+  }
+
+  function addTask() {
+    const text = newTask.trim()
+    if (!text) return
+    setTasks((current) => [
+      ...current,
+      { id: crypto.randomUUID(), text, completed: false, categoryId: selectedCategoryId },
+    ])
+    setNewTask('')
+  }
+
+  function toggleTask(id: string) {
+    setTasks((current) => current.map((item) =>
+      item.id === id ? { ...item, completed: !item.completed } : item,
+    ))
+  }
+
+  function removeTask(id: string) {
+    setTasks((current) => current.filter((item) => item.id !== id))
+  }
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <button className="brand" onClick={() => changeMode('focus')} aria-label="Go to focus timer">
+          <span className="brand-mark"><span /></span>
+          <span>pomofree</span>
+        </button>
+        <nav className="header-actions" aria-label="Application actions">
+          <button className="icon-button" aria-label="Open session history" onClick={() => setHistoryOpen(true)}>
+            <History size={18} />
+          </button>
+          <button
+            className="icon-button"
+            aria-label={settings.theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+            onClick={() => setSettings((current) => ({
+              ...current,
+              theme: current.theme === 'dark' ? 'light' : 'dark',
+            }))}
+          >
+            {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+          <button className="icon-button" aria-label="Open settings" onClick={() => setSettingsOpen(true)}>
+            <Settings size={18} />
+          </button>
+          <button className="icon-button" aria-label="Open account" onClick={() => setAccountOpen(true)}>
+            <CircleUserRound size={18} />
+          </button>
+        </nav>
+      </header>
+
+      {settings.tasksWidget && (
+        <aside className="productivity-widget tasks-widget" aria-label="Tasks widget">
+          <div className="widget-heading">
+            <span><ListTodo size={15} /> Tasks</span>
+            <span className="widget-status">{tasks.filter((item) => !item.completed).length} open</span>
+          </div>
+          <div className="task-list">
+            {tasks.map((item) => (
+              <div className={`task-list-item${item.completed ? ' completed' : ''}`} key={item.id}>
+                <button
+                  className="task-check"
+                  onClick={() => toggleTask(item.id)}
+                  aria-label={item.completed ? 'Mark task open' : 'Mark task complete'}
+                >
+                  {item.completed && <Check size={12} />}
+                </button>
+                <button
+                  className="task-name"
+                  onClick={() => setTask(item.text)}
+                  title="Use as current task"
+                >
+                  {item.text}
+                </button>
+                <button className="task-remove" onClick={() => removeTask(item.id)} aria-label={`Remove ${item.text}`}>
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <form className="add-task-form" onSubmit={(event) => {
+            event.preventDefault()
+            addTask()
+          }}>
+            <input
+              value={newTask}
+              onChange={(event) => setNewTask(event.target.value)}
+              placeholder="Add a task..."
+              aria-label="New task"
+            />
+            <button type="submit" aria-label="Add task"><Plus size={15} /></button>
+          </form>
+        </aside>
+      )}
+
+      {settings.notesWidget && (
+        <aside className="productivity-widget notes-widget" aria-label="Notes widget">
+          <div className="widget-heading">
+            <span><NotebookText size={15} /> Notes</span>
+            <span className="widget-status">Local</span>
+          </div>
+          <textarea
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Quick thoughts..."
+            maxLength={1200}
+          />
+        </aside>
+      )}
+
+      <section className="workspace">
+        <div className="mode-switch" role="tablist" aria-label="Timer mode">
+          {([
+            ['focus', 'Focus'],
+            ['short', 'Short break'],
+            ['long', 'Long break'],
+          ] as [Mode, string][]).map(([key, label]) => (
+            <button key={key} role="tab" aria-selected={mode === key} className={mode === key ? 'active' : ''} onClick={() => changeMode(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="timer-stage">
+          <div className="timer-ring" style={ringStyle}>
+            <div className="timer-inner">
+              <span className="timer-mode">
+                {mode === 'focus' ? <Clock3 size={15} /> : <Coffee size={15} />}
+                {mode === 'focus' ? 'FOCUS' : mode === 'short' ? 'SHORT BREAK' : 'LONG BREAK'}
+              </span>
+              <time className="timer-value">{formatTime(remaining)}</time>
+            </div>
+          </div>
+
+          <div className="timer-controls">
+            <button className="control-secondary" onClick={resetTimer} aria-label="Reset timer"><RotateCcw size={20} /></button>
+            <button className="control-primary" onClick={toggleTimer} aria-label={running ? 'Pause timer' : 'Start timer'}>
+              {running ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
+            </button>
+            <button className="control-secondary" onClick={skipInterval} aria-label="Skip interval">
+              <SkipForward size={20} />
+            </button>
+          </div>
+        </div>
+
+        <label className="task-field">
+          <span>Current task</span>
+          <div>
+            <input value={task} onChange={(event) => setTask(event.target.value)} placeholder="What are you working on?" />
+            {task && <Check size={17} />}
+          </div>
+          <div className="category-select-row">
+            <span
+              className="category-dot"
+              style={{
+                '--category-color':
+                  settings.categories.find((category) => category.id === selectedCategoryId)?.color ||
+                  settings.categories[0]?.color ||
+                  '#ef7754',
+              } as CSSProperties}
+            />
+            <select
+              aria-label="Focus category"
+              value={selectedCategoryId}
+              onChange={(event) => {
+                const category = settings.categories.find((item) => item.id === event.target.value)
+                setSelectedCategoryId(event.target.value)
+                haptic(6)
+                showFeedback(`${category?.name || 'Category'} selected`)
+              }}
+            >
+              {settings.categories.map((category) => (
+                <option key={category.id} value={category.id}>{category.name}</option>
+              ))}
+            </select>
+          </div>
+        </label>
+        <div className="shortcut-hints" aria-label="Keyboard shortcuts">
+          <Keyboard size={14} />
+          <span><kbd>Space</kbd> Start / pause</span>
+          <span><kbd>S</kbd> Skip</span>
+          <span><kbd>R</kbd> Reset</span>
+        </div>
+      </section>
+
+      <aside className="stats-panel">
+        <div className="stats-heading">
+          <button className="history-link" onClick={() => setHistoryOpen(true)}>
+            <History size={14} /> Today
+          </button>
+          <span>{completedToday} session{completedToday === 1 ? '' : 's'}</span>
+        </div>
+        <div className="session-dots" aria-label={`${completedToday} completed sessions today`}>
+          {Array.from({ length: settings.dailyGoal }, (_, index) => (
+            <span key={index} className={index < completedToday ? 'done' : ''} />
+          ))}
+        </div>
+        <div className="goal-row">
+          <span>Daily goal</span>
+          <span>{Math.min(completedToday, settings.dailyGoal)} / {settings.dailyGoal}</span>
+        </div>
+        <div className="streak-row">
+          <span>Focus streak</span>
+          <strong>{focusStreak} day{focusStreak === 1 ? '' : 's'}</strong>
+        </div>
+        <button className="history-mobile-link" onClick={() => setHistoryOpen(true)}>
+          <History size={14} /> Session history
+        </button>
+      </aside>
+
+      {settingsOpen && (
+        <div className="overlay" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setSettingsOpen(false)
+        }}>
+          <aside className="drawer" role="dialog" aria-modal="true" aria-label="Timer settings">
+            <div className="drawer-header">
+              <h2>Settings</h2>
+              <button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18} /></button>
+            </div>
+            <section className="settings-section">
+              <h3>Timer</h3>
+              {([
+                ['focus', 'Focus'],
+                ['short', 'Short break'],
+                ['long', 'Long break'],
+              ] as [keyof Pick<SettingsState, 'focus' | 'short' | 'long'>, string][]).map(([key, label]) => (
+                <label className="number-setting" key={key}>
+                  <span>{label}</span>
+                  <div>
+                    <input
+                      type="number"
+                      min="1"
+                      max="180"
+                      value={settings[key]}
+                      onChange={(event) => {
+                        const value = Math.max(1, Math.min(180, Number(event.target.value) || 1))
+                        setSettings((current) => ({ ...current, [key]: value }))
+                        if (mode === key) setRemaining(value * 60)
+                      }}
+                    />
+                    <span>min</span>
+                  </div>
+                </label>
+              ))}
+            </section>
+            <section className="settings-section">
+              <h3>Preferences</h3>
+              <label className="number-setting">
+                <span>Daily goal</span>
+                <div>
+                  <input
+                    type="number"
+                    min="1"
+                    max="24"
+                    value={settings.dailyGoal}
+                    onChange={(event) => setSettings((current) => ({
+                      ...current,
+                      dailyGoal: Math.max(1, Math.min(24, Number(event.target.value) || 1)),
+                    }))}
+                  />
+                  <span>sessions</span>
+                </div>
+              </label>
+              <label className="toggle-setting">
+                <span><Volume2 size={17} /> Sound</span>
+                <input type="checkbox" checked={settings.sound} onChange={(event) => setSettings((current) => ({ ...current, sound: event.target.checked }))} />
+              </label>
+              <label className="toggle-setting">
+                <span><Clock3 size={17} /> Auto-start next interval</span>
+                <input type="checkbox" checked={settings.autoStart} onChange={(event) => setSettings((current) => ({ ...current, autoStart: event.target.checked }))} />
+              </label>
+              <label className="toggle-setting">
+                <span><ListTodo size={17} /> Tasks widget</span>
+                <input type="checkbox" checked={settings.tasksWidget} onChange={(event) => setSettings((current) => ({ ...current, tasksWidget: event.target.checked }))} />
+              </label>
+              <label className="toggle-setting">
+                <span><NotebookText size={17} /> Notes widget</span>
+                <input type="checkbox" checked={settings.notesWidget} onChange={(event) => setSettings((current) => ({ ...current, notesWidget: event.target.checked }))} />
+              </label>
+              <div className="sound-picker">
+                <span>Timer sound</span>
+                <select
+                  value={settings.soundName}
+                  onChange={(event) => setSettings((current) => ({
+                    ...current,
+                    soundName: event.target.value as SettingsState['soundName'],
+                  }))}
+                >
+                  <option value="bowl">Singing bowl</option>
+                  <option value="bell">Classic bell</option>
+                  <option value="chime">Soft chime</option>
+                  <option value="soft">Gentle tone</option>
+                  {settings.soundName === 'custom' && <option value="custom">Custom sound</option>}
+                </select>
+              </div>
+              <div className="sound-actions">
+                <label className="upload-button">
+                  <Upload size={16} /> Upload sound
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      if (file) void uploadCustomSound(file)
+                    }}
+                  />
+                </label>
+                <button
+                  className="preview-button"
+                  type="button"
+                  disabled={!settings.sound}
+                  onClick={() => void playBell(settings)}
+                >
+                  Preview
+                </button>
+              </div>
+              <button className="notification-setting" onClick={() => {
+                void requestNotifications()
+              }}>
+                <span>
+                  <Bell size={17} />
+                  <span className="notification-status">
+                    <strong>Desktop notifications</strong>
+                    <small>{getNotificationStatus()}</small>
+                  </span>
+                </span>
+                <ChevronRight size={17} />
+              </button>
+            </section>
+            <section className="settings-section category-settings">
+              <h3>Focus categories</h3>
+              <div className="category-editor">
+                {settings.categories.map((category) => (
+                  <div className="category-editor-row" key={category.id}>
+                    <input
+                      type="color"
+                      value={category.color}
+                      aria-label={`${category.name} color`}
+                      onChange={(event) => setSettings((current) => ({
+                        ...current,
+                        categories: current.categories.map((item) =>
+                          item.id === category.id ? { ...item, color: event.target.value } : item,
+                        ),
+                      }))}
+                    />
+                    <input
+                      type="text"
+                      value={category.name}
+                      aria-label="Category name"
+                      onChange={(event) => setSettings((current) => ({
+                        ...current,
+                        categories: current.categories.map((item) =>
+                          item.id === category.id ? { ...item, name: event.target.value } : item,
+                        ),
+                      }))}
+                    />
+                    {settings.categories.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${category.name}`}
+                        onClick={() => {
+                          setSettings((current) => ({
+                            ...current,
+                            categories: current.categories.filter((item) => item.id !== category.id),
+                          }))
+                          haptic(8)
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="add-category-button"
+                onClick={() => {
+                  const id = crypto.randomUUID()
+                  setSettings((current) => ({
+                    ...current,
+                    categories: [...current.categories, { id, name: 'New category', color: '#b8a58a' }],
+                  }))
+                  haptic(8)
+                }}
+              >
+                <Plus size={15} /> Add category
+              </button>
+            </section>
+            <section className="settings-section data-section">
+              <h3>Local data</h3>
+              <button
+                className={`reset-data-button${resetArmed ? ' armed' : ''}`}
+                onClick={handleResetTap}
+                aria-label={resetArmed ? 'Confirm reset by tapping again' : 'Arm reset all local data'}
+              >
+                <Trash2 size={17} />
+                {resetArmed ? 'Tap again within 3 seconds to reset' : 'Reset all local data'}
+              </button>
+            </section>
+          </aside>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="overlay" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setHistoryOpen(false)
+        }}>
+          <aside className="drawer history-drawer" role="dialog" aria-modal="true" aria-label="Session history">
+            <div className="drawer-header">
+              <h2>Session history</h2>
+              <div className="history-header-actions">
+                <button className="icon-button" onClick={() => {
+                  const now = new Date()
+                  const draft: PomodoroSession = {
+                    date: now.toISOString().slice(0, 10),
+                    completedAt: now.toISOString().slice(0, 16),
+                    startedAt: now.toISOString(),
+                    duration: settings.focus,
+                    task,
+                    kind: 'focus',
+                    status: 'complete',
+                  }
+                  setEditingSessionId('new')
+                  setSessionDraft(draft)
+                }} aria-label="Add session"><Plus size={18} /></button>
+                <button className="icon-button" onClick={() => setHistoryOpen(false)} aria-label="Close history"><X size={18} /></button>
+              </div>
+            </div>
+            <div className="history-summary">
+              <span>{sessions.filter((item) => item.status !== 'partial').length}</span>
+              <p>Completed · {sessions.filter((item) => item.status === 'partial').length} partial</p>
+            </div>
+            <div className="history-list">
+              {editingSessionId === 'new' && sessionDraft && (
+                <article className="history-item editing">
+                  <div className="history-edit-grid">
+                    <label>Task
+                      <input value={sessionDraft.task} onChange={(event) => setSessionDraft({ ...sessionDraft, task: event.target.value })} />
+                    </label>
+                    <label>Duration
+                      <input type="number" min="1" max="180" value={sessionDraft.duration} onChange={(event) => setSessionDraft({
+                        ...sessionDraft,
+                        duration: Math.max(1, Number(event.target.value) || 1),
+                      })} />
+                    </label>
+                    <label>Date and time
+                      <input type="datetime-local" value={sessionDraft.completedAt} onChange={(event) => setSessionDraft({
+                        ...sessionDraft,
+                        completedAt: event.target.value,
+                      })} />
+                    </label>
+                    <label>Status
+                      <select value={sessionDraft.status || 'complete'} onChange={(event) => setSessionDraft({
+                        ...sessionDraft,
+                        status: event.target.value as 'complete' | 'partial',
+                      })}>
+                        <option value="complete">Completed</option>
+                        <option value="partial">Partial</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="history-edit-actions">
+                    <button className="history-save" onClick={saveEditedSession}><Check size={14} /> Save</button>
+                    <button className="history-cancel" onClick={() => {
+                      setEditingSessionId(null)
+                      setSessionDraft(null)
+                    }}>Cancel</button>
+                  </div>
+                </article>
+              )}
+              {sessions.length === 0 ? (
+                <div className="history-empty">
+                  <Clock3 size={24} />
+                  <strong>No sessions yet</strong>
+                  <p>Completed and partial study sessions will appear here.</p>
+                </div>
+              ) : (
+                [...sessions].reverse().map((item, index) => {
+                  const editing = editingSessionId === item.completedAt
+                  if (editing && sessionDraft) {
+                    return (
+                      <article className="history-item editing" key={`${item.completedAt}-${index}`}>
+                        <div className="history-edit-grid">
+                          <label>
+                            Task
+                            <input
+                              value={sessionDraft.task}
+                              onChange={(event) => setSessionDraft({ ...sessionDraft, task: event.target.value })}
+                            />
+                          </label>
+                          <label>
+                            Duration
+                            <input
+                              type="number"
+                              min="1"
+                              max="180"
+                              value={sessionDraft.duration}
+                              onChange={(event) => setSessionDraft({
+                                ...sessionDraft,
+                                duration: Math.max(1, Number(event.target.value) || 1),
+                              })}
+                            />
+                          </label>
+                          <label>
+                            Date and time
+                            <input
+                              type="datetime-local"
+                              value={sessionDraft.completedAt}
+                              onChange={(event) => setSessionDraft({
+                                ...sessionDraft,
+                                completedAt: event.target.value,
+                              })}
+                            />
+                          </label>
+                          <label>
+                            Status
+                            <select
+                              value={sessionDraft.status || 'complete'}
+                              onChange={(event) => setSessionDraft({
+                                ...sessionDraft,
+                                status: event.target.value as 'complete' | 'partial',
+                              })}
+                            >
+                              <option value="complete">Completed</option>
+                              <option value="partial">Partial</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="history-edit-actions">
+                          <button className="history-save" onClick={saveEditedSession}><Check size={14} /> Save</button>
+                          <button className="history-cancel" onClick={() => {
+                            setEditingSessionId(null)
+                            setSessionDraft(null)
+                          }}>Cancel</button>
+                        </div>
+                      </article>
+                    )
+                  }
+                  return (
+                    <article className="history-item" key={`${item.completedAt}-${index}`}>
+                      <span className={`history-dot ${item.status === 'partial' ? 'partial' : ''}`} />
+                      <div>
+                        <strong>{item.task || 'Study session'}</strong>
+                        <p>{item.status === 'partial' ? 'Partial' : 'Completed'} · {item.duration} minutes · {new Intl.DateTimeFormat(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        }).format(new Date(item.completedAt))}</p>
+                      </div>
+                      <div className="history-actions">
+                        <button onClick={() => beginEditSession(item)} aria-label={`Edit ${item.task || 'session'}`}><Pencil size={14} /></button>
+                        <button onClick={() => {
+                          saveSessions(sessions.filter((candidate) => candidate.completedAt !== item.completedAt))
+                        }} aria-label={`Delete ${item.task || 'session'}`}><Trash2 size={14} /></button>
+                      </div>
+                    </article>
+                  )
+                })
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {resetConfirmOpen && (
+        <div className="modal-overlay" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setResetConfirmOpen(false)
+            setResetArmed(false)
+          }
+        }}>
+          <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="reset-title">
+            <div className="confirm-icon"><Trash2 size={21} /></div>
+            <h2 id="reset-title">Reset all local data?</h2>
+            <p>This removes session history, tasks, notes, settings and theme preferences. This cannot be undone.</p>
+            <div className="confirm-actions">
+              <button className="cancel-button" onClick={() => {
+                haptic(6)
+                setResetConfirmOpen(false)
+                setResetArmed(false)
+              }}>Cancel</button>
+              <button
+                className={`confirm-button${resetArmed ? ' armed' : ''}`}
+                onClick={handleConfirmResetTap}
+              >
+                {resetArmed ? 'Confirm reset again' : 'Confirm reset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="app-toast" role="status" aria-live="polite">
+          <Check size={15} />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {accountOpen && (
+        <div className="overlay" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setAccountOpen(false)
+        }}>
+          <aside className="drawer account-drawer" role="dialog" aria-modal="true" aria-label="Account">
+            <div className="drawer-header">
+              <h2>Account</h2>
+              <button className="icon-button" onClick={() => setAccountOpen(false)} aria-label="Close account"><X size={18} /></button>
+            </div>
+            {session ? (
+              <section className="account-content">
+                <div className="account-avatar">{session.user.email?.[0]?.toUpperCase()}</div>
+                <strong>{session.user.email}</strong>
+                <button className="signout-button" onClick={() => void signOut()}><LogOut size={17} /> Sign out</button>
+              </section>
+            ) : (
+              <section className="account-content">
+                {!isSupabaseConfigured ? (
+                  <div className="setup-note">
+                    <strong>Cloud sync is not configured</strong>
+                    <p>Add Supabase credentials to enable account sync.</p>
+                  </div>
+                ) : (
+                  <>
+                    <button className="google-button" onClick={() => void signInWithGoogle()}>Continue with Google</button>
+                    <div className="divider"><span>or</span></div>
+                    <form onSubmit={signInWithEmail}>
+                      <label htmlFor="email">Email address</label>
+                      <input id="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+                      <button className="email-button" type="submit">Send magic link</button>
+                    </form>
+                    {authMessage && <p className="auth-message">{authMessage}</p>}
+                  </>
+                )}
+              </section>
+            )}
+          </aside>
+        </div>
+      )}
+    </main>
+  )
+}
+
+export default App
