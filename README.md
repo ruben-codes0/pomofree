@@ -52,3 +52,8 @@ The timer continues to work locally without Supabase credentials.
 - `npm run build` - type-check and create the production build
 - `npm run lint` - run lint checks
 - `npm run preview` - preview the production build
+
+## License
+
+Pomofree is licensed under the [Pomofree Non-Commercial Open Source License](LICENSE).
+Non-commercial use is permitted. Commercial use requires prior written permission.

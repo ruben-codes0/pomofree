@@ -1,6 +1,7 @@
 {
   "name": "pomofree",
   "private": true,
+  "license": "LicenseRef-Pomofree-NonCommercial",
   "version": "0.0.0",
   "type": "module",
   "scripts": {
