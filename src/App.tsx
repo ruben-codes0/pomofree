@@ -41,11 +41,13 @@ interface SettingsState {
   focus: number
   short: number
   long: number
+  focusSeconds: number
+  shortSeconds: number
+  longSeconds: number
   sound: boolean
   soundName: 'bowl' | 'bell' | 'chime' | 'soft' | 'custom'
   soundData: string
   notifications: boolean
-  liveNotifications: boolean
   theme: Theme
   dailyGoal: number
   autoStart: boolean
@@ -58,11 +60,13 @@ const defaults: SettingsState = {
   focus: 25,
   short: 5,
   long: 15,
+  focusSeconds: 0,
+  shortSeconds: 0,
+  longSeconds: 0,
   sound: true,
-  soundName: 'soft',
+  soundName: 'bell',
   soundData: '',
   notifications: true,
-  liveNotifications: false,
   theme: 'light',
   dailyGoal: 8,
   autoStart: false,
@@ -77,8 +81,14 @@ const defaults: SettingsState = {
 
 function readSettings(): SettingsState {
   try {
-    const saved = { ...defaults, ...JSON.parse(localStorage.getItem('pomofree-settings') || '{}') } as SettingsState
-    if (!['bowl', 'bell', 'chime', 'soft', 'custom'].includes(saved.soundName)) saved.soundName = 'soft'
+    const rawSaved = localStorage.getItem('pomofree-settings')
+    const parsedSaved = rawSaved ? JSON.parse(rawSaved) as Partial<SettingsState> : {}
+    if (rawSaved && !localStorage.getItem('pomofree-bell-default-migrated')) {
+      if (parsedSaved.soundName === 'soft') parsedSaved.soundName = 'bell'
+      localStorage.setItem('pomofree-bell-default-migrated', 'true')
+    }
+    const saved = { ...defaults, ...parsedSaved } as SettingsState
+    if (!['bowl', 'bell', 'chime', 'soft', 'custom'].includes(saved.soundName)) saved.soundName = 'bell'
     if (!Array.isArray(saved.categories) || saved.categories.length === 0) saved.categories = defaults.categories
     return saved
   } catch {
@@ -92,12 +102,30 @@ function formatTime(seconds: number) {
   return `${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
 }
 
+function formatDuration(totalSeconds: number) {
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return seconds > 0
+    ? `${minutes} min ${seconds.toString().padStart(2, '0')} sec`
+    : `${minutes} min`
+}
+
+function getModeDuration(settings: SettingsState, mode: Mode) {
+  const secondsKey = `${mode}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds'
+  return settings[mode] * 60 + settings[secondsKey]
+}
+
+function getSessionDurationSeconds(item: PomodoroSession) {
+  return item.durationSeconds ?? item.duration * 60
+}
+
 interface PomodoroSession {
   date: string
   completedAt: string
   syncId?: string
   startedAt?: string
   duration: number
+  durationSeconds?: number
   task: string
   kind: Mode
   status?: 'complete' | 'partial' | 'live'
@@ -129,7 +157,8 @@ function readSessions(): PomodoroSession[] {
     return saved.map((item) => ({
       ...item,
       status: item.status || 'complete',
-      startedAt: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+      durationSeconds: item.durationSeconds ?? item.duration * 60,
+      startedAt: item.startedAt || new Date(new Date(item.completedAt).getTime() - (item.durationSeconds ?? item.duration * 60) * 1000).toISOString(),
     }))
   } catch {
     return []
@@ -186,19 +215,19 @@ function getNotificationStatus() {
   return 'Enable notifications'
 }
 
-async function showLiveTimerNotification(title: string, remainingSeconds: number, paused = false) {
+async function showCompletionNotification(mode: Mode) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return
 
-  const minutes = Math.floor(remainingSeconds / 60)
-  const seconds = remainingSeconds % 60
-  const body = `${paused ? 'Timer pauzat' : title} · ${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`
-  const options: NotificationOptions = {
+  const title = mode === 'focus' ? 'Focus session complete' : 'Break complete'
+  const body = mode === 'focus' ? 'Time for a well-earned break.' : 'Ready to focus again?'
+  const options: NotificationOptions & { vibrate?: number[] } = {
     body,
-    icon: '/pomofree/pomofree.svg',
-    badge: '/pomofree/pomofree.svg',
-    tag: 'pomofree-live-timer',
-    silent: true,
+    icon: `${import.meta.env.BASE_URL}pomofree.svg`,
+    badge: `${import.meta.env.BASE_URL}pomofree.svg`,
+    tag: 'pomofree-complete',
   }
+
+  if ('vibrate' in navigator) options.vibrate = [120, 80, 120]
 
   if ('serviceWorker' in navigator) {
     const registration = await navigator.serviceWorker.ready
@@ -207,13 +236,6 @@ async function showLiveTimerNotification(title: string, remainingSeconds: number
   }
 
   new Notification(title, options)
-}
-
-async function clearLiveTimerNotification() {
-  if (!('serviceWorker' in navigator)) return
-  const registration = await navigator.serviceWorker.ready
-  const notifications = await registration.getNotifications({ tag: 'pomofree-live-timer' })
-  notifications.forEach((notification) => notification.close())
 }
 
 function getFocusStreak(sessions: PomodoroSession[]) {
@@ -228,35 +250,63 @@ function getFocusStreak(sessions: PomodoroSession[]) {
   return streak
 }
 
-let bellAudioContext: AudioContext | null = null
+let bellAudio: HTMLAudioElement | null = null
+let bellAudioSource = ''
 
-async function getBellAudioContext() {
-  if (!bellAudioContext) bellAudioContext = new AudioContext()
-  if (bellAudioContext.state === 'suspended') await bellAudioContext.resume()
-  return bellAudioContext
+function getBellAudioSource(settings: SettingsState) {
+  if (settings.soundName === 'custom' && settings.soundData) return settings.soundData
+  if (settings.soundName === 'bell') return `${import.meta.env.BASE_URL}timer-complete.mp3`
+  return null
+}
+
+async function prepareBellAudio(settings: SettingsState) {
+  if (!settings.sound || !['bell', 'custom'].includes(settings.soundName)) return
+  const source = getBellAudioSource(settings)
+  if (!source) return
+  if (!bellAudio || bellAudioSource !== source) {
+    bellAudio?.pause()
+    bellAudio = new Audio(source)
+    bellAudioSource = source
+  }
+  bellAudio.preload = 'auto'
+  bellAudio.volume = 1
+  bellAudio.load()
+  try {
+    await bellAudio.play()
+    bellAudio.pause()
+    bellAudio.currentTime = 0
+  } catch {
+    // The browser may require another direct user gesture before media playback.
+  }
 }
 
 async function playBell(settings: SettingsState) {
-  if (settings.soundName === 'custom' && settings.soundData) {
-    const audio = new Audio(settings.soundData)
-    try {
-      await audio.play()
-      return
-    } catch {
-      // Fall through to the built-in sound if custom audio is blocked or unavailable.
+  const source = getBellAudioSource(settings)
+  if (source) {
+    if (!bellAudio || bellAudioSource !== source) {
+      bellAudio?.pause()
+      bellAudio = new Audio(source)
+      bellAudioSource = source
     }
+    bellAudio.preload = 'auto'
+    bellAudio.volume = 1
+    bellAudio.currentTime = 0
+    try {
+      await bellAudio.play()
+    } catch {
+      // Media playback can remain blocked by Safari in background tabs.
+    }
+    return
   }
 
-  const context = await getBellAudioContext()
+  const context = new AudioContext()
   const now = context.currentTime
-
   if (settings.soundName === 'bowl') {
     const gain = context.createGain()
     gain.gain.setValueAtTime(0.0001, now)
     gain.gain.exponentialRampToValueAtTime(0.13, now + 0.04)
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2)
     gain.connect(context.destination)
-
     ;[174, 261.63, 348.83, 523.25].forEach((frequency, index) => {
       const oscillator = context.createOscillator()
       oscillator.type = 'sine'
@@ -272,18 +322,11 @@ async function playBell(settings: SettingsState) {
   const oscillator = context.createOscillator()
   const gain = context.createGain()
   oscillator.type = settings.soundName === 'soft' ? 'sine' : 'triangle'
-  const frequencies = settings.soundName === 'chime'
-    ? [523, 659, 784]
-    : settings.soundName === 'soft'
-      ? [440, 440]
-      : [660, 880]
+  const frequencies = settings.soundName === 'chime' ? [523, 659, 784] : settings.soundName === 'soft' ? [440, 440] : [660, 880]
   gain.gain.setValueAtTime(0.0001, now)
   gain.gain.exponentialRampToValueAtTime(0.16, now + 0.02)
   gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9)
-
-  frequencies.forEach((frequency, index) => {
-    oscillator.frequency.setValueAtTime(frequency, now + index * 0.28)
-  })
+  frequencies.forEach((frequency, index) => oscillator.frequency.setValueAtTime(frequency, now + index * 0.28))
   oscillator.connect(gain)
   gain.connect(context.destination)
   oscillator.start()
@@ -293,7 +336,7 @@ async function playBell(settings: SettingsState) {
 function App() {
   const [settings, setSettings] = useState<SettingsState>(readSettings)
   const [mode, setMode] = useState<Mode>('focus')
-  const [remaining, setRemaining] = useState(settings.focus * 60)
+  const [remaining, setRemaining] = useState(settings.focus * 60 + settings.focusSeconds)
   const [running, setRunning] = useState(false)
   const [endAt, setEndAt] = useState<number | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -339,7 +382,7 @@ function App() {
   })
   const completionHandled = useRef(false)
 
-  const duration = settings[mode] * 60
+  const duration = getModeDuration(settings, mode)
   const progress = duration > 0 ? ((duration - remaining) / duration) * 100 : 0
   const accent = mode === 'focus' ? '#ef7754' : '#78a58a'
   const focusStreak = getFocusStreak(sessions)
@@ -354,7 +397,7 @@ function App() {
     setMode(nextMode)
     setRunning(false)
     setEndAt(null)
-    setRemaining(settings[nextMode] * 60)
+    setRemaining(getModeDuration(settings, nextMode))
   }, [settings, mode, liveSessionId, sessions, task, remaining, duration])
 
   useEffect(() => {
@@ -373,7 +416,6 @@ function App() {
   useEffect(() => {
     localStorage.setItem('pomofree-tasks', JSON.stringify(tasks))
   }, [tasks])
-
   useEffect(() => {
     localStorage.setItem('pomofree-category', selectedCategoryId)
   }, [selectedCategoryId])
@@ -450,38 +492,13 @@ function App() {
   }, [running, endAt])
 
   useEffect(() => {
-    if (!settings.liveNotifications) {
-      void clearLiveTimerNotification()
-      return
-    }
-
-    if (running && endAt) {
-      const title = mode === 'focus' ? 'Pomofree · Focus' : mode === 'short' ? 'Pomofree · Pauză scurtă' : 'Pomofree · Pauză lungă'
-      const update = () => {
-        const liveRemaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000))
-        void showLiveTimerNotification(title, liveRemaining)
-      }
-      update()
-      const interval = window.setInterval(update, 30_000)
-      return () => window.clearInterval(interval)
-    }
-
-    if (!running && remaining > 0 && remaining < duration) {
-      void showLiveTimerNotification('Pomofree', remaining, true)
-      return
-    }
-
-    void clearLiveTimerNotification()
-  }, [settings.liveNotifications, running, endAt, mode])
-
-  useEffect(() => {
     if (!running || !liveSessionId) return
     const updateLive = () => {
       setSessions((current) => {
         const next = current.map((item) => {
           if (item.completedAt !== liveSessionId) return item
           const elapsedSeconds = Math.max(0, Math.floor((Date.now() - new Date(item.startedAt || item.completedAt).getTime()) / 1000))
-          return { ...item, duration: Math.floor(elapsedSeconds / 60) }
+          return { ...item, duration: Math.floor(elapsedSeconds / 60), durationSeconds: elapsedSeconds }
         })
         localStorage.setItem('pomofree-sessions', JSON.stringify(next))
         return next
@@ -504,8 +521,9 @@ function App() {
       const nextSession: PomodoroSession = {
         date: today,
         completedAt: date,
-        startedAt: new Date(Date.now() - settings.focus * 60_000).toISOString(),
+        startedAt: new Date(Date.now() - getModeDuration(settings, 'focus') * 1000).toISOString(),
         duration: settings.focus,
+        durationSeconds: getModeDuration(settings, 'focus'),
         task,
         kind: 'focus',
         status: 'complete',
@@ -518,13 +536,8 @@ function App() {
       setLiveSessionId(null)
     }
 
-    if (settings.liveNotifications) void clearLiveTimerNotification()
     if (settings.sound) void playBell(settings)
-    if (settings.notifications && 'Notification' in window && Notification.permission === 'granted') {
-      new Notification(mode === 'focus' ? 'Focus session complete' : 'Break complete', {
-        body: mode === 'focus' ? 'Time for a well-earned break.' : 'Ready to focus again?',
-      })
-    }
+    if (settings.notifications) void showCompletionNotification(mode)
 
     window.setTimeout(() => {
       let nextMode: Mode = 'focus'
@@ -533,9 +546,9 @@ function App() {
         nextMode = nextCount % 4 === 0 ? 'long' : 'short'
       }
       setMode(nextMode)
-      setRemaining(settings[nextMode] * 60)
+      setRemaining(getModeDuration(settings, nextMode))
       setRunning(settings.autoStart)
-      setEndAt(settings.autoStart ? Date.now() + settings[nextMode] * 60_000 : null)
+      setEndAt(settings.autoStart ? Date.now() + getModeDuration(settings, nextMode) * 1000 : null)
       completionHandled.current = false
     }, 650)
   }, [remaining, running, mode, settings, session, task, completedToday, sessions, changeMode])
@@ -548,7 +561,7 @@ function App() {
       setEndAt(null)
       return
     }
-    void getBellAudioContext()
+    void prepareBellAudio(settings)
     const seconds = remaining <= 0 ? duration : remaining
     if (remaining <= 0) setRemaining(duration)
     if (mode === 'focus') {
@@ -594,9 +607,9 @@ function App() {
     if (settings.sound) void playBell(settings)
     const nextMode: Mode = mode === 'focus' ? 'short' : 'focus'
     setMode(nextMode)
-    setRemaining(settings[nextMode] * 60)
+    setRemaining(getModeDuration(settings, nextMode))
     setRunning(settings.autoStart)
-    setEndAt(settings.autoStart ? Date.now() + settings[nextMode] * 60_000 : null)
+    setEndAt(settings.autoStart ? Date.now() + getModeDuration(settings, nextMode) * 1000 : null)
   }
 
   useEffect(() => {
@@ -610,7 +623,7 @@ function App() {
           setRunning(false)
           setEndAt(null)
         } else {
-          void getBellAudioContext()
+          void prepareBellAudio(settings)
           const seconds = remaining <= 0 ? duration : remaining
           setEndAt(Date.now() + seconds * 1000)
           setRunning(true)
@@ -640,23 +653,6 @@ function App() {
     setSettings((current) => ({
       ...current,
       notifications: permission === 'granted',
-    }))
-  }
-
-  async function toggleLiveNotifications(enabled: boolean) {
-    if (!enabled) {
-      setSettings((current) => ({ ...current, liveNotifications: false }))
-      await clearLiveTimerNotification()
-      return
-    }
-
-    if (!('Notification' in window)) return
-    const permission = Notification.permission === 'granted'
-      ? 'granted'
-      : await Notification.requestPermission()
-    setSettings((current) => ({
-      ...current,
-      liveNotifications: permission === 'granted',
     }))
   }
 
@@ -815,6 +811,7 @@ function App() {
           syncId,
           startedAt: item.started_at,
           duration: Math.max(1, Math.round(item.duration_seconds / 60)),
+          durationSeconds: item.duration_seconds,
           task: item.task || '',
           kind: item.kind,
           status: item.status || 'complete',
@@ -861,9 +858,9 @@ function App() {
           sync_id: item.syncId || item.completedAt,
           kind: item.kind,
           task: item.task || '',
-          started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+          started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - getSessionDurationSeconds(item) * 1000).toISOString(),
           completed_at: item.completedAt,
-          duration_seconds: Math.max(1, item.duration * 60),
+          duration_seconds: Math.max(1, getSessionDurationSeconds(item)),
           status: item.status || 'complete',
           category_id: item.categoryId || null,
         }))
@@ -903,9 +900,9 @@ function App() {
         sync_id: item.syncId || item.completedAt,
         kind: item.kind,
         task: item.task || '',
-        started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+        started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - getSessionDurationSeconds(item) * 1000).toISOString(),
         completed_at: item.completedAt,
-        duration_seconds: Math.max(1, item.duration * 60),
+        duration_seconds: Math.max(1, getSessionDurationSeconds(item)),
         status: item.status || 'complete',
         category_id: item.categoryId || null,
       }))
@@ -983,6 +980,7 @@ function App() {
         completedAt,
         startedAt: live.startedAt,
         duration: Math.max(1, elapsedMinutes),
+        durationSeconds: elapsedSeconds,
         task: live.task || task,
         kind: 'focus',
         status: 'partial',
@@ -1008,12 +1006,15 @@ function App() {
     if (!sessionDraft || !editingSessionId) return
     const completedAt = new Date(sessionDraft.completedAt).toISOString()
     const duration = Math.max(1, Math.min(180, Number(sessionDraft.duration) || 1))
+    const seconds = Math.max(0, Math.min(59, Number(sessionDraft.durationSeconds ? sessionDraft.durationSeconds % 60 : 0)))
+    const durationSeconds = duration * 60 + seconds
     const updated: PomodoroSession = {
       ...sessionDraft,
       completedAt,
-      startedAt: new Date(new Date(completedAt).getTime() - duration * 60_000).toISOString(),
+      startedAt: new Date(new Date(completedAt).getTime() - durationSeconds * 1000).toISOString(),
       date: completedAt.slice(0, 10),
       duration,
+      durationSeconds,
     }
     saveSessions(editingSessionId === 'new'
       ? [...sessions, updated]
@@ -1055,7 +1056,7 @@ function App() {
     setSessions([])
     setCompletedToday(0)
     setMode('focus')
-    setRemaining(defaults.focus * 60)
+    setRemaining(getModeDuration(defaults, 'focus'))
     setRunning(false)
     setEndAt(null)
     setResetArmed(false)
@@ -1334,10 +1335,23 @@ function App() {
                       onChange={(event) => {
                         const value = Math.max(1, Math.min(180, Number(event.target.value) || 1))
                         setSettings((current) => ({ ...current, [key]: value }))
-                        if (mode === key) setRemaining(value * 60)
+                        if (mode === key) setRemaining(value * 60 + settings[`${key}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds'] )
                       }}
                     />
                     <span>min</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="59"
+                      value={settings[`${key}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds']}
+                      onChange={(event) => {
+                        const secondsKey = `${key}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds'
+                        const value = Math.max(0, Math.min(59, Number(event.target.value) || 0))
+                        setSettings((current) => ({ ...current, [secondsKey]: value }))
+                        if (mode === key) setRemaining(settings[key] * 60 + value)
+                      }}
+                    />
+                    <span>sec</span>
                   </div>
                 </label>
               ))}
@@ -1394,10 +1408,10 @@ function App() {
               </div>
               <div className="sound-actions">
                 <label className="upload-button">
-                  <Upload size={16} /> Upload sound
+                  <Upload size={16} /> Upload MP3
                   <input
                     type="file"
-                    accept="audio/*"
+                    accept=".mp3,audio/mpeg,audio/*"
                     onChange={(event) => {
                       const file = event.target.files?.[0]
                       if (file) void uploadCustomSound(file)
@@ -1414,17 +1428,14 @@ function App() {
                 </button>
               </div>
               <label className="toggle-setting">
-                <span>
-                  <Bell size={17} />
-                  <span className="notification-status">
-                    <strong>Progres live în notificări</strong>
-                    <small>{settings.liveNotifications ? 'Timpul rămas pe lock screen' : 'Activare pentru lock screen'}</small>
-                  </span>
-                </span>
+                <span><Bell size={17} /> Notifications at interval end</span>
                 <input
                   type="checkbox"
-                  checked={settings.liveNotifications}
-                  onChange={(event) => void toggleLiveNotifications(event.target.checked)}
+                  checked={settings.notifications}
+                  onChange={(event) => {
+                    if (event.target.checked) void requestNotifications()
+                    else setSettings((current) => ({ ...current, notifications: false }))
+                  }}
                 />
               </label>
               <button className="notification-setting" onClick={() => {
@@ -1433,7 +1444,7 @@ function App() {
                 <span>
                   <Bell size={17} />
                   <span className="notification-status">
-                    <strong>Desktop notifications</strong>
+                    <strong>Desktop & mobile notifications</strong>
                     <small>{getNotificationStatus()}</small>
                   </span>
                 </span>
@@ -1530,6 +1541,7 @@ function App() {
                     completedAt: now.toISOString().slice(0, 16),
                     startedAt: now.toISOString(),
                     duration: settings.focus,
+                    durationSeconds: getModeDuration(settings, 'focus'),
                     task,
                     kind: 'focus',
                     status: 'complete',
@@ -1552,10 +1564,17 @@ function App() {
                       <input value={sessionDraft.task} onChange={(event) => setSessionDraft({ ...sessionDraft, task: event.target.value })} />
                     </label>
                     <label>Duration
-                      <input type="number" min="1" max="180" value={sessionDraft.duration} onChange={(event) => setSessionDraft({
-                        ...sessionDraft,
-                        duration: Math.max(1, Number(event.target.value) || 1),
-                      })} />
+                      <div>
+                        <input type="number" min="1" max="180" value={sessionDraft.duration} onChange={(event) => setSessionDraft({
+                          ...sessionDraft,
+                          duration: Math.max(1, Number(event.target.value) || 1),
+                        })} />
+                        <input type="number" min="0" max="59" value={sessionDraft.durationSeconds ? sessionDraft.durationSeconds % 60 : 0} onChange={(event) => setSessionDraft({
+                          ...sessionDraft,
+                          durationSeconds: sessionDraft.duration * 60 + Math.max(0, Math.min(59, Number(event.target.value) || 0)),
+                        })} />
+                      </div>
+                      <span>min / sec</span>
                     </label>
                     <label>Date and time
                       <input type="datetime-local" value={sessionDraft.completedAt} onChange={(event) => setSessionDraft({
@@ -1604,16 +1623,29 @@ function App() {
                           </label>
                           <label>
                             Duration
-                            <input
-                              type="number"
-                              min="1"
-                              max="180"
-                              value={sessionDraft.duration}
-                              onChange={(event) => setSessionDraft({
-                                ...sessionDraft,
-                                duration: Math.max(1, Number(event.target.value) || 1),
-                              })}
-                            />
+                            <div>
+                              <input
+                                type="number"
+                                min="1"
+                                max="180"
+                                value={sessionDraft.duration}
+                                onChange={(event) => setSessionDraft({
+                                  ...sessionDraft,
+                                  duration: Math.max(1, Number(event.target.value) || 1),
+                                })}
+                              />
+                              <input
+                                type="number"
+                                min="0"
+                                max="59"
+                                value={sessionDraft.durationSeconds ? sessionDraft.durationSeconds % 60 : 0}
+                                onChange={(event) => setSessionDraft({
+                                  ...sessionDraft,
+                                  durationSeconds: sessionDraft.duration * 60 + Math.max(0, Math.min(59, Number(event.target.value) || 0)),
+                                })}
+                              />
+                            </div>
+                            <span>min / sec</span>
                           </label>
                           <label>
                             Date and time
@@ -1655,11 +1687,12 @@ function App() {
                       <span className={`history-dot ${item.status === 'partial' ? 'partial' : ''}`} />
                       <div>
                         <strong>{item.task || 'Study session'}</strong>
-                        <p>{item.status === 'partial' ? 'Partial' : 'Completed'} · {item.duration} minutes · {new Intl.DateTimeFormat(undefined, {
+                        <p>{item.status === 'partial' ? 'Partial' : 'Completed'} · {formatDuration(getSessionDurationSeconds(item))} · {new Intl.DateTimeFormat(undefined, {
                           month: 'short',
                           day: 'numeric',
                           hour: '2-digit',
                           minute: '2-digit',
+                          second: '2-digit',
                         }).format(new Date(item.completedAt))}</p>
                       </div>
                       <div className="history-actions">

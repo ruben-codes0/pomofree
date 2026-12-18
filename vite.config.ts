@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['pomofree.svg'],
+      includeAssets: ['pomofree.svg', 'timer-complete.mp3'],
       manifest: {
         name: 'Pomofree',
         short_name: 'Pomofree',
