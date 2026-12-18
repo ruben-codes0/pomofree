@@ -1,0 +1,14 @@
+{
+  "command": "dev",
+  "root": "/home/administrator/Documents/Programare/pomofree",
+  "configFile": null,
+  "mode": "development",
+  "pid": 36571,
+  "startTime": "linux:1797580581:320035",
+  "urls": {
+    "local": [
+      "http://127.0.0.1:5173/"
+    ],
+    "network": []
+  }
+}
