@@ -45,6 +45,7 @@ interface SettingsState {
   soundName: 'bowl' | 'bell' | 'chime' | 'soft' | 'custom'
   soundData: string
   notifications: boolean
+  liveNotifications: boolean
   theme: Theme
   dailyGoal: number
   autoStart: boolean
@@ -61,6 +62,7 @@ const defaults: SettingsState = {
   soundName: 'soft',
   soundData: '',
   notifications: true,
+  liveNotifications: false,
   theme: 'light',
   dailyGoal: 8,
   autoStart: false,
@@ -184,6 +186,36 @@ function getNotificationStatus() {
   return 'Enable notifications'
 }
 
+async function showLiveTimerNotification(title: string, remainingSeconds: number, paused = false) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return
+
+  const minutes = Math.floor(remainingSeconds / 60)
+  const seconds = remainingSeconds % 60
+  const body = `${paused ? 'Timer pauzat' : title} · ${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`
+  const options: NotificationOptions = {
+    body,
+    icon: '/pomofree/pomofree.svg',
+    badge: '/pomofree/pomofree.svg',
+    tag: 'pomofree-live-timer',
+    silent: true,
+  }
+
+  if ('serviceWorker' in navigator) {
+    const registration = await navigator.serviceWorker.ready
+    await registration.showNotification(title, options)
+    return
+  }
+
+  new Notification(title, options)
+}
+
+async function clearLiveTimerNotification() {
+  if (!('serviceWorker' in navigator)) return
+  const registration = await navigator.serviceWorker.ready
+  const notifications = await registration.getNotifications({ tag: 'pomofree-live-timer' })
+  notifications.forEach((notification) => notification.close())
+}
+
 function getFocusStreak(sessions: PomodoroSession[]) {
   const dates = new Set(sessions.map((item) => item.date))
   let streak = 0
@@ -196,14 +228,26 @@ function getFocusStreak(sessions: PomodoroSession[]) {
   return streak
 }
 
+let bellAudioContext: AudioContext | null = null
+
+async function getBellAudioContext() {
+  if (!bellAudioContext) bellAudioContext = new AudioContext()
+  if (bellAudioContext.state === 'suspended') await bellAudioContext.resume()
+  return bellAudioContext
+}
+
 async function playBell(settings: SettingsState) {
   if (settings.soundName === 'custom' && settings.soundData) {
     const audio = new Audio(settings.soundData)
-    await audio.play()
-    return
+    try {
+      await audio.play()
+      return
+    } catch {
+      // Fall through to the built-in sound if custom audio is blocked or unavailable.
+    }
   }
 
-  const context = new AudioContext()
+  const context = await getBellAudioContext()
   const now = context.currentTime
 
   if (settings.soundName === 'bowl') {
@@ -406,6 +450,31 @@ function App() {
   }, [running, endAt])
 
   useEffect(() => {
+    if (!settings.liveNotifications) {
+      void clearLiveTimerNotification()
+      return
+    }
+
+    if (running && endAt) {
+      const title = mode === 'focus' ? 'Pomofree · Focus' : mode === 'short' ? 'Pomofree · Pauză scurtă' : 'Pomofree · Pauză lungă'
+      const update = () => {
+        const liveRemaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000))
+        void showLiveTimerNotification(title, liveRemaining)
+      }
+      update()
+      const interval = window.setInterval(update, 30_000)
+      return () => window.clearInterval(interval)
+    }
+
+    if (!running && remaining > 0 && remaining < duration) {
+      void showLiveTimerNotification('Pomofree', remaining, true)
+      return
+    }
+
+    void clearLiveTimerNotification()
+  }, [settings.liveNotifications, running, endAt, mode])
+
+  useEffect(() => {
     if (!running || !liveSessionId) return
     const updateLive = () => {
       setSessions((current) => {
@@ -449,6 +518,7 @@ function App() {
       setLiveSessionId(null)
     }
 
+    if (settings.liveNotifications) void clearLiveTimerNotification()
     if (settings.sound) void playBell(settings)
     if (settings.notifications && 'Notification' in window && Notification.permission === 'granted') {
       new Notification(mode === 'focus' ? 'Focus session complete' : 'Break complete', {
@@ -478,6 +548,7 @@ function App() {
       setEndAt(null)
       return
     }
+    void getBellAudioContext()
     const seconds = remaining <= 0 ? duration : remaining
     if (remaining <= 0) setRemaining(duration)
     if (mode === 'focus') {
@@ -539,6 +610,7 @@ function App() {
           setRunning(false)
           setEndAt(null)
         } else {
+          void getBellAudioContext()
           const seconds = remaining <= 0 ? duration : remaining
           setEndAt(Date.now() + seconds * 1000)
           setRunning(true)
@@ -568,6 +640,23 @@ function App() {
     setSettings((current) => ({
       ...current,
       notifications: permission === 'granted',
+    }))
+  }
+
+  async function toggleLiveNotifications(enabled: boolean) {
+    if (!enabled) {
+      setSettings((current) => ({ ...current, liveNotifications: false }))
+      await clearLiveTimerNotification()
+      return
+    }
+
+    if (!('Notification' in window)) return
+    const permission = Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission()
+    setSettings((current) => ({
+      ...current,
+      liveNotifications: permission === 'granted',
     }))
   }
 
@@ -1324,6 +1413,20 @@ function App() {
                   Preview
                 </button>
               </div>
+              <label className="toggle-setting">
+                <span>
+                  <Bell size={17} />
+                  <span className="notification-status">
+                    <strong>Progres live în notificări</strong>
+                    <small>{settings.liveNotifications ? 'Timpul rămas pe lock screen' : 'Activare pentru lock screen'}</small>
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.liveNotifications}
+                  onChange={(event) => void toggleLiveNotifications(event.target.checked)}
+                />
+              </label>
               <button className="notification-setting" onClick={() => {
                 void requestNotifications()
               }}>
