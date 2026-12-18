@@ -17,7 +17,7 @@ Pomofree is a local-first productivity timer with focus sessions, customizable b
 - Desktop notifications and vibration feedback
 - Keyboard shortcuts
 - Installable PWA support
-- Optional Supabase authentication and cloud session sync
+- Optional Supabase username/password authentication and cloud session sync
 - Local data reset with confirmation
 
 ## Tech stack
@@ -36,15 +36,22 @@ npm install
 npm run dev
 ```
 
-## Supabase and Google sign-in
+## Supabase and username/password sign-in
 
 1. Create a Supabase project.
 2. Copy `.env.example` to `.env.local`.
 3. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
-4. Apply `supabase/migrations/20261218101500_create_pomodoro_sessions.sql`.
-5. Enable Google in Supabase Auth and add the local or production redirect URL.
+4. Apply migrations in numeric order from `supabase/migrations/`.
+5. Enable Email in Supabase Auth. It is used internally for the username/password implementation.
+6. Disable email confirmation for username-only registration.
+7. Apply all RLS, username and account-deletion migrations.
+8. Never add a Supabase `service_role` key to an environment file used by Vite.
 
 The timer continues to work locally without Supabase credentials.
+
+## Privacy
+
+The English privacy policy is available in [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and at `/pomofree/privacy.html` on deployments.
 
 ## Commands
 

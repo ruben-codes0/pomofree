@@ -795,6 +795,127 @@ button { color: inherit; }
   outline: 0;
 }
 .auth-message { color: var(--muted); font-size: 13px; text-align: center; }
+.account-email { margin: -8px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
+
+.privacy-link {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.auth-mode-switch button {
+  height: 38px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.auth-mode-switch button.active {
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.stay-signed-in {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.stay-signed-in input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.username-status {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.username-status.available { color: #78a58a; }
+.username-status.taken,
+.username-status.invalid { color: #ef7754; }
+.username-status.checking { color: var(--muted); }
+
+.account-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.account-action-button,
+.delete-account-button {
+  min-height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.account-action-button.danger {
+  color: #ef7754;
+  border-color: rgba(239, 119, 84, 0.45);
+}
+
+.account-security-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.account-security-form label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-security-form input {
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--text);
+  padding: 0 10px;
+  outline: 0;
+}
+
+.delete-warning {
+  margin: 0;
+  color: #ef7754;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.delete-account-button {
+  background: #b94a34;
+  color: white;
+  border: 0;
+}
 
 .history-summary {
   height: 104px;

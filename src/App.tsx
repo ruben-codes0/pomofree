@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
-import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { isSupabaseConfigured, setAuthPersistence, supabase } from './lib/supabase'
 
 type Mode = 'focus' | 'short' | 'long'
 type Theme = 'dark' | 'light'
@@ -93,6 +93,7 @@ function formatTime(seconds: number) {
 interface PomodoroSession {
   date: string
   completedAt: string
+  syncId?: string
   startedAt?: string
   duration: number
   task: string
@@ -106,6 +107,18 @@ interface PomodoroTask {
   text: string
   completed: boolean
   categoryId?: string
+}
+
+interface RemotePomodoroSession {
+  id: string
+  sync_id: string | null
+  kind: Mode
+  task: string
+  started_at: string
+  completed_at: string
+  duration_seconds: number
+  status: PomodoroSession['status']
+  category_id: string | null
 }
 
 function readSessions(): PomodoroSession[] {
@@ -127,6 +140,41 @@ function readTasks(): PomodoroTask[] {
   } catch {
     return []
   }
+}
+
+function normalizeUsername(value: string) {
+  return value.trim().toLowerCase()
+}
+
+function usernameIsValid(value: string) {
+  return /^[a-z0-9_-]{3,30}$/.test(normalizeUsername(value))
+}
+
+function usernameAuthEmail(value: string) {
+  return `${normalizeUsername(value)}@users.pomofree.local`
+}
+
+const reservedUsernames = new Set([
+  'admin',
+  'administrator',
+  'support',
+  'pomofree',
+  'root',
+  'system',
+  'moderator',
+  'anonymous',
+])
+
+function readSyncTombstones(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem('pomofree-sync-tombstones') || '[]') as string[]
+  } catch {
+    return []
+  }
+}
+
+function writeSyncTombstones(ids: string[]) {
+  localStorage.setItem('pomofree-sync-tombstones', JSON.stringify(ids))
 }
 
 function getNotificationStatus() {
@@ -215,7 +263,19 @@ function App() {
   const [resetArmed, setResetArmed] = useState(false)
   const resetTimerRef = useRef<number | null>(null)
   const [session, setSession] = useState<Session | null>(null)
-  const [email, setEmail] = useState('')
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
+  const [syncError, setSyncError] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [accountAction, setAccountAction] = useState<'none' | 'password' | 'delete'>('none')
+  const [deleteConfirm, setDeleteConfirm] = useState('')
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle')
+  const [staySignedIn, setStaySignedIn] = useState(
+    () => localStorage.getItem('pomofree-stay-signed-in') !== 'false',
+  )
   const [authMessage, setAuthMessage] = useState('')
   const [task, setTask] = useState(() => localStorage.getItem('pomofree-task') || '')
   const [selectedCategoryId, setSelectedCategoryId] = useState(
@@ -284,8 +344,59 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (session && supabase) {
+      void syncSessions(session)
+    } else {
+      setSyncStatus('idle')
+    }
+  }, [session])
+
+  useEffect(() => {
     document.title = running ? `${formatTime(remaining)} · Pomofree` : 'Pomofree'
   }, [remaining, running])
+
+  useEffect(() => {
+    if (authMode !== 'signup') {
+      setUsernameStatus('idle')
+      return
+    }
+
+    const normalizedUsername = normalizeUsername(username)
+    if (!normalizedUsername) {
+      setUsernameStatus('idle')
+      return
+    }
+    if (
+      !usernameIsValid(normalizedUsername)
+      || reservedUsernames.has(normalizedUsername)
+    ) {
+      setUsernameStatus('invalid')
+      return
+    }
+    if (!supabase) {
+      setUsernameStatus('idle')
+      return
+    }
+    const supabaseClient = supabase
+
+    setUsernameStatus('checking')
+    const timeout = window.setTimeout(() => {
+      void supabaseClient
+        .from('pomofree_profiles')
+        .select('username')
+        .eq('username', normalizedUsername)
+        .maybeSingle()
+        .then(({ data, error }) => {
+          if (error) {
+            setUsernameStatus('idle')
+            return
+          }
+          setUsernameStatus(data ? 'taken' : 'available')
+        })
+    }, 350)
+
+    return () => window.clearTimeout(timeout)
+  }, [username, authMode])
 
   useEffect(() => {
     if (!running || !endAt) return
@@ -334,20 +445,8 @@ function App() {
       const next = [...sessions, nextSession]
       const nextWithoutLive = next.filter((item) => item.status !== 'live')
       const withCompleted = [...nextWithoutLive, nextSession]
-      localStorage.setItem('pomofree-sessions', JSON.stringify(withCompleted))
-      setSessions(withCompleted)
-      setCompletedToday(withCompleted.filter((item) => item.date === today && item.status !== 'partial').length)
+      saveSessions(withCompleted)
       setLiveSessionId(null)
-      if (session && supabase) {
-        void supabase.from('pomodoro_sessions').insert({
-          user_id: session.user.id,
-          kind: 'focus',
-          started_at: new Date(Date.now() - settings.focus * 60_000).toISOString(),
-          completed_at: date,
-          duration_seconds: settings.focus * 60,
-          task,
-        })
-      }
     }
 
     if (settings.sound) void playBell(settings)
@@ -472,36 +571,310 @@ function App() {
     }))
   }
 
-  async function signInWithEmail(event: FormEvent) {
+  async function submitPasswordAuth(event: FormEvent) {
     event.preventDefault()
     if (!supabase) return
-    setAuthMessage('')
-    const { error } = await supabase.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: window.location.origin },
-    })
-    setAuthMessage(error ? error.message : 'Check your email for the sign-in link.')
-  }
 
-  async function signInWithGoogle() {
-    if (!supabase) return
-    await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
+    setAuthPersistence(staySignedIn)
+    setAuthMessage('')
+
+    const normalizedUsername = normalizeUsername(username)
+    if (!usernameIsValid(normalizedUsername)) {
+      setAuthMessage('Username must contain 3-30 letters, numbers, underscores or hyphens.')
+      return
+    }
+    if (reservedUsernames.has(normalizedUsername)) {
+      setAuthMessage('This username is reserved.')
+      return
+    }
+    if (authMode === 'signup' && usernameStatus === 'taken') {
+      setAuthMessage('This username is already in use.')
+      return
+    }
+    if (authMode === 'signup' && usernameStatus === 'checking') {
+      setAuthMessage('Checking username availability...')
+      return
+    }
+    if (password.length < 6) {
+      setAuthMessage('Password must contain at least 6 characters.')
+      return
+    }
+
+    const authEmail = usernameAuthEmail(normalizedUsername)
+
+    if (authMode === 'signup') {
+      const { data, error } = await supabase.auth.signUp({
+        email: authEmail,
+        password,
+        options: {
+          data: { username: normalizedUsername, full_name: normalizedUsername },
+        },
+      })
+      if (error) {
+        setAuthMessage(error.message)
+      } else if (data.session) {
+        const { error: profileError } = await supabase
+          .from('pomofree_profiles')
+          .insert({
+            id: data.session.user.id,
+            username: normalizedUsername,
+          })
+        if (profileError) {
+          setAuthMessage(profileError.message)
+          return
+        }
+        setPassword('')
+        setAuthMessage('Account created.')
+      } else {
+        setAuthMessage('Account created.')
+      }
+      return
+    }
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email: authEmail,
+      password,
     })
+    if (error) {
+      setAuthMessage(error.message)
+    } else {
+      setPassword('')
+      setAuthMessage('Signed in.')
+    }
   }
 
   async function signOut() {
     await supabase?.auth.signOut()
   }
 
+  async function changePassword() {
+    if (!supabase) return
+    if (newPassword.length < 6) {
+      setAuthMessage('New password must contain at least 6 characters.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setAuthMessage('Passwords do not match.')
+      return
+    }
+
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    if (error) {
+      setAuthMessage(error.message)
+      return
+    }
+
+    setNewPassword('')
+    setConfirmPassword('')
+    setAccountAction('none')
+    setAuthMessage('Password changed.')
+  }
+
+  async function deleteAccount() {
+    if (!supabase) return
+    if (deleteConfirm !== 'DELETE') {
+      setAuthMessage('Type DELETE to confirm account deletion.')
+      return
+    }
+
+    const { error } = await supabase.rpc('delete_current_user')
+    if (error) {
+      setAuthMessage(error.message)
+      return
+    }
+
+    Object.keys(localStorage).forEach((key) => {
+      if (key.startsWith('pomofree-')) localStorage.removeItem(key)
+    })
+    Object.keys(sessionStorage).forEach((key) => {
+      if (key.startsWith('pomofree-') || key.startsWith('sb-')) sessionStorage.removeItem(key)
+    })
+    setDeleteConfirm('')
+    setAccountAction('none')
+    setSessions([])
+    setTask('')
+    setTasks([])
+    setNotes('')
+    setCompletedToday(0)
+    setAuthMessage('Account deleted.')
+    await supabase.auth.signOut()
+  }
+
+  async function syncSessions(authSession: Session) {
+    if (!supabase) return
+    setSyncStatus('syncing')
+    setSyncError('')
+
+    try {
+      const { data, error } = await supabase
+        .from('pomodoro_sessions')
+        .select('id,sync_id,kind,task,started_at,completed_at,duration_seconds,status,category_id')
+        .eq('user_id', authSession.user.id)
+
+      if (error) {
+        setSyncError(`${error.message} (${error.code || 'Supabase error'})`)
+        throw error
+      }
+
+      const tombstones = readSyncTombstones()
+      const remote = (data || []) as RemotePomodoroSession[]
+      const remoteSessions = remote.map((item) => {
+        const syncId = item.sync_id || item.completed_at
+        return {
+          date: item.completed_at.slice(0, 10),
+          completedAt: item.completed_at,
+          syncId,
+          startedAt: item.started_at,
+          duration: Math.max(1, Math.round(item.duration_seconds / 60)),
+          task: item.task || '',
+          kind: item.kind,
+          status: item.status || 'complete',
+          categoryId: item.category_id || undefined,
+        } satisfies PomodoroSession
+      })
+
+      const remoteKey = (item: PomodoroSession) => item.syncId || item.completedAt
+      const remoteByKey = new Map(remoteSessions.map((item) => [remoteKey(item), item]))
+      const local = readSessions().map((item) => ({
+        ...item,
+        syncId: item.syncId || item.completedAt,
+        status: item.status || 'complete',
+      }))
+      const localByKey = new Map(local.map((item) => [remoteKey(item), item]))
+      const mergedByKey = new Map<string, PomodoroSession>()
+
+      remoteByKey.forEach((item, key) => {
+        if (!tombstones.includes(key)) mergedByKey.set(key, item)
+      })
+      localByKey.forEach((item, key) => {
+        if (!tombstones.includes(key)) mergedByKey.set(key, item)
+      })
+
+      const merged = [...mergedByKey.values()].sort((a, b) =>
+        new Date(a.completedAt).getTime() - new Date(b.completedAt).getTime(),
+      )
+      saveSessions(merged)
+
+      for (const item of remote) {
+        if (!item.sync_id) {
+          const syncId = item.completed_at
+          await supabase
+            .from('pomodoro_sessions')
+            .update({ sync_id: syncId })
+            .eq('id', item.id)
+        }
+      }
+
+      const rows = merged
+        .filter((item) => item.status !== 'live')
+        .map((item) => ({
+          user_id: authSession.user.id,
+          sync_id: item.syncId || item.completedAt,
+          kind: item.kind,
+          task: item.task || '',
+          started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+          completed_at: item.completedAt,
+          duration_seconds: Math.max(1, item.duration * 60),
+          status: item.status || 'complete',
+          category_id: item.categoryId || null,
+        }))
+
+      if (rows.length > 0) {
+        const { error: upsertError } = await supabase
+          .from('pomodoro_sessions')
+          .upsert(rows, { onConflict: 'user_id,sync_id' })
+        if (upsertError) throw upsertError
+      }
+
+      if (tombstones.length > 0) {
+        const { error: deleteError } = await supabase
+          .from('pomodoro_sessions')
+          .delete()
+          .eq('user_id', authSession.user.id)
+          .in('sync_id', tombstones)
+        if (deleteError) throw deleteError
+        writeSyncTombstones([])
+      }
+
+      setSyncStatus('synced')
+    } catch (error) {
+      if (error instanceof Error && !syncError) {
+        setSyncError(error.message)
+      }
+      setSyncStatus('error')
+    }
+  }
+
+  async function pushSessions(next: PomodoroSession[]) {
+    if (!session || !supabase) return
+    const rows = next
+      .filter((item) => item.status !== 'live')
+      .map((item) => ({
+        user_id: session.user.id,
+        sync_id: item.syncId || item.completedAt,
+        kind: item.kind,
+        task: item.task || '',
+        started_at: item.startedAt || new Date(new Date(item.completedAt).getTime() - item.duration * 60_000).toISOString(),
+        completed_at: item.completedAt,
+        duration_seconds: Math.max(1, item.duration * 60),
+        status: item.status || 'complete',
+        category_id: item.categoryId || null,
+      }))
+
+    if (rows.length > 0) {
+      const { error } = await supabase
+        .from('pomodoro_sessions')
+        .upsert(rows, { onConflict: 'user_id,sync_id' })
+      if (error) {
+        setSyncError(`${error.message} (${error.code || 'Supabase error'})`)
+        setSyncStatus('error')
+      } else {
+        setSyncError('')
+        setSyncStatus('synced')
+      }
+    } else {
+      setSyncStatus('synced')
+    }
+  }
+
   function saveSessions(next: PomodoroSession[]) {
-    localStorage.setItem('pomofree-sessions', JSON.stringify(next))
-    setSessions(next)
+    const normalized = next.map((item) => ({
+      ...item,
+      syncId: item.syncId || item.completedAt,
+      status: item.status || 'complete',
+    }))
+    const nextIds = new Set(normalized.map((item) => item.syncId || item.completedAt))
+    const removedIds = sessions
+      .filter((item) => item.status !== 'live')
+      .map((item) => item.syncId || item.completedAt)
+      .filter((id) => !nextIds.has(id))
+
+    if (removedIds.length > 0) {
+      const tombstones = [...new Set([...readSyncTombstones(), ...removedIds])]
+      writeSyncTombstones(tombstones)
+      if (session && supabase) {
+        void supabase
+          .from('pomodoro_sessions')
+          .delete()
+          .eq('user_id', session.user.id)
+          .in('sync_id', removedIds)
+          .then(({ error }) => {
+            if (error) setSyncStatus('error')
+            else writeSyncTombstones(readSyncTombstones().filter((id) => !removedIds.includes(id)))
+          })
+      }
+    }
+
+    localStorage.setItem('pomofree-sessions', JSON.stringify(normalized))
+    setSessions(normalized)
     const today = new Date().toISOString().slice(0, 10)
-    setCompletedToday(next.filter((item) =>
+    setCompletedToday(normalized.filter((item) =>
       item.date === today && item.status !== 'partial' && item.status !== 'live',
     ).length)
+    if (session && supabase) {
+      setSyncStatus('syncing')
+      void pushSessions(normalized)
+    }
   }
 
   function recordInterruptedSession() {
@@ -572,9 +945,20 @@ function App() {
   }
 
   function resetAllLocalData() {
+    const remoteIds = sessions
+      .filter((item) => item.status !== 'live')
+      .map((item) => item.syncId || item.completedAt)
     Object.keys(localStorage).forEach((key) => {
       if (key.startsWith('pomofree-')) localStorage.removeItem(key)
     })
+    if (session && supabase && remoteIds.length > 0) {
+      void supabase
+        .from('pomodoro_sessions')
+        .delete()
+        .eq('user_id', session.user.id)
+        .in('sync_id', remoteIds)
+        .then(({ error }) => setSyncStatus(error ? 'error' : 'synced'))
+    }
     setSettings(defaults)
     setTask('')
     setNotes('')
@@ -1236,25 +1620,180 @@ function App() {
             </div>
             {session ? (
               <section className="account-content">
-                <div className="account-avatar">{session.user.email?.[0]?.toUpperCase()}</div>
-                <strong>{session.user.email}</strong>
+                <div className="account-avatar">
+                  {(session.user.user_metadata?.username || session.user.user_metadata?.full_name || 'U')[0].toUpperCase()}
+                </div>
+                <strong>
+                  {session.user.user_metadata?.username || session.user.user_metadata?.full_name || 'User'}
+                </strong>
+                <p className="auth-message">
+                  {syncStatus === 'syncing' && 'Syncing Pomodoro sessions...'}
+                  {syncStatus === 'synced' && 'Pomodoro sessions synced'}
+                  {syncStatus === 'error' && (syncError || 'Cloud sync failed. Check the Supabase migration and connection.')}
+                  {syncStatus === 'idle' && 'Cloud sync ready'}
+                </p>
+                <button
+                  className="email-button"
+                  type="button"
+                  onClick={() => void syncSessions(session)}
+                >
+                  Sync now
+                </button>
+                <div className="account-actions">
+                  <button
+                    className="account-action-button"
+                    type="button"
+                    onClick={() => {
+                      setAccountAction(accountAction === 'password' ? 'none' : 'password')
+                      setAuthMessage('')
+                    }}
+                  >
+                    Change password
+                  </button>
+                  <button
+                    className="account-action-button danger"
+                    type="button"
+                    onClick={() => {
+                      setAccountAction(accountAction === 'delete' ? 'none' : 'delete')
+                      setAuthMessage('')
+                    }}
+                  >
+                    Delete account
+                  </button>
+                </div>
+                {accountAction === 'password' && (
+                  <form className="account-security-form" onSubmit={(event) => {
+                    event.preventDefault()
+                    void changePassword()
+                  }}>
+                    <label htmlFor="new-password">New password</label>
+                    <input
+                      id="new-password"
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                      autoComplete="new-password"
+                    />
+                    <label htmlFor="confirm-password">Confirm new password</label>
+                    <input
+                      id="confirm-password"
+                      type="password"
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(event) => setConfirmPassword(event.target.value)}
+                      autoComplete="new-password"
+                    />
+                    <button className="email-button" type="submit">Update password</button>
+                  </form>
+                )}
+                {accountAction === 'delete' && (
+                  <form className="account-security-form" onSubmit={(event) => {
+                    event.preventDefault()
+                    void deleteAccount()
+                  }}>
+                    <p className="delete-warning">
+                      This permanently deletes the account, profile and cloud sessions.
+                    </p>
+                    <label htmlFor="delete-confirm">Type DELETE to confirm</label>
+                    <input
+                      id="delete-confirm"
+                      type="text"
+                      required
+                      value={deleteConfirm}
+                      onChange={(event) => setDeleteConfirm(event.target.value)}
+                      placeholder="DELETE"
+                    />
+                    <button className="delete-account-button" type="submit">Delete permanently</button>
+                  </form>
+                )}
+                {authMessage && <p className="auth-message">{authMessage}</p>}
+                <a className="privacy-link" href={`${import.meta.env.BASE_URL}privacy.html`}>
+                  Privacy policy
+                </a>
                 <button className="signout-button" onClick={() => void signOut()}><LogOut size={17} /> Sign out</button>
               </section>
             ) : (
               <section className="account-content">
                 {!isSupabaseConfigured ? (
                   <div className="setup-note upcoming-account">
-                    <strong>Cloud account coming soon</strong>
-                    <p>Google sign-in and cloud sync will be available in a future update.</p>
+                    <strong>Cloud connection is not configured</strong>
+                    <p>Add the Supabase URL and public key to <code>.env.local</code>, then restart the app.</p>
                   </div>
                 ) : (
                   <>
-                    <button className="google-button" onClick={() => void signInWithGoogle()}>Continue with Google</button>
-                    <div className="divider"><span>or</span></div>
-                    <form onSubmit={signInWithEmail}>
-                      <label htmlFor="email">Email address</label>
-                      <input id="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
-                      <button className="email-button" type="submit">Send magic link</button>
+                    <div className="auth-mode-switch" role="tablist" aria-label="Account action">
+                      <button
+                        type="button"
+                        className={authMode === 'signin' ? 'active' : ''}
+                        onClick={() => {
+                          setAuthMode('signin')
+                          setAuthMessage('')
+                        }}
+                      >
+                        Sign in
+                      </button>
+                      <button
+                        type="button"
+                        className={authMode === 'signup' ? 'active' : ''}
+                        onClick={() => {
+                          setAuthMode('signup')
+                          setAuthMessage('')
+                        }}
+                      >
+                        Create account
+                      </button>
+                    </div>
+                    <form onSubmit={submitPasswordAuth}>
+                      <label htmlFor="username">Username</label>
+                      <input
+                        id="username"
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={30}
+                        pattern="[A-Za-z0-9_-]{3,30}"
+                        value={username}
+                        onChange={(event) => setUsername(event.target.value)}
+                        placeholder="your_username"
+                        autoComplete="username"
+                      />
+                      {authMode === 'signup' && usernameStatus !== 'idle' && (
+                        <p className={`username-status ${usernameStatus}`} role="status">
+                          {usernameStatus === 'checking' && 'Checking availability...'}
+                          {usernameStatus === 'available' && 'Username is available'}
+                          {usernameStatus === 'taken' && 'Username is already taken'}
+                          {usernameStatus === 'invalid' && 'Use 3-30 letters, numbers, underscores or hyphens'}
+                        </p>
+                      )}
+                      <label htmlFor="password">Password</label>
+                      <input
+                        id="password"
+                        type="password"
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        placeholder="At least 6 characters"
+                        autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+                      />
+                      <label className="stay-signed-in">
+                        <input
+                          type="checkbox"
+                          checked={staySignedIn}
+                          onChange={(event) => {
+                            const next = event.target.checked
+                            setStaySignedIn(next)
+                            setAuthPersistence(next)
+                          }}
+                        />
+                        <span>Stay signed in</span>
+                      </label>
+                      <button className="email-button" type="submit">
+                        {authMode === 'signin' ? 'Sign in' : 'Create account'}
+                      </button>
                     </form>
                     {authMessage && <p className="auth-message">{authMessage}</p>}
                   </>
