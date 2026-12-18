@@ -3,6 +3,7 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  base: '/pomofree/',
   plugins: [
     react(),
     VitePWA({
@@ -17,7 +18,7 @@ export default defineConfig({
         display: 'standalone',
         icons: [
           {
-            src: '/pomofree.svg',
+            src: 'pomofree.svg',
             sizes: 'any',
             type: 'image/svg+xml',
             purpose: 'any maskable',
