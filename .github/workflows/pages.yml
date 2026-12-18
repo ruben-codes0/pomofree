@@ -20,6 +20,15 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Validate Supabase build configuration
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$VITE_SUPABASE_URL" || (echo "::error::VITE_SUPABASE_URL repository secret is missing" && exit 1)
+          test -n "$VITE_SUPABASE_ANON_KEY" || (echo "::error::VITE_SUPABASE_ANON_KEY repository secret is missing" && exit 1)
+          echo "Supabase URL configured"
+          echo "Supabase public key configured"
       - run: npm run build
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
