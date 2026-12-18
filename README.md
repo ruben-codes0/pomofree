@@ -47,6 +47,13 @@ npm run dev
 7. Apply all RLS, username and account-deletion migrations.
 8. Never add a Supabase `service_role` key to an environment file used by Vite.
 
+For GitHub Pages deployment:
+
+1. Open repository **Settings → Secrets and variables → Actions**.
+2. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` as repository secrets.
+3. Push to `main` or run the Pages workflow manually.
+4. Use the public Supabase URL and publishable/anon key only. Never add a service-role key.
+
 The timer continues to work locally without Supabase credentials.
 
 ## Privacy
