@@ -1,6 +1,33 @@
 # Pomofree
 
-Pomofree is a minimalist, installable Pomodoro timer built with React, TypeScript and Vite.
+> A calm, focused and fully customizable Pomodoro timer for study and deep work.
+
+Pomofree is a local-first productivity timer with focus sessions, customizable break modes, task and category management, session history, notifications, sound profiles and optional cloud sign-in.
+
+## Features
+
+- Focus, short-break and long-break timer modes
+- Live and partial session tracking
+- Editable session history
+- Customizable focus categories with colors
+- Task lists and a quick notes widget
+- Custom timer durations and daily goals
+- Light and dark themes
+- Organic and classic completion sounds
+- Desktop notifications and vibration feedback
+- Keyboard shortcuts
+- Installable PWA support
+- Optional Supabase authentication and cloud session sync
+- Local data reset with confirmation
+
+## Tech stack
+
+- React 19
+- TypeScript
+- Vite
+- Supabase
+- Lucide icons
+- PWA service worker
 
 ## Run locally
 

@@ -1243,9 +1243,9 @@ function App() {
             ) : (
               <section className="account-content">
                 {!isSupabaseConfigured ? (
-                  <div className="setup-note">
-                    <strong>Cloud sync is not configured</strong>
-                    <p>Add Supabase credentials to enable account sync.</p>
+                  <div className="setup-note upcoming-account">
+                    <strong>Cloud account coming soon</strong>
+                    <p>Google sign-in and cloud sync will be available in a future update.</p>
                   </div>
                 ) : (
                   <>
