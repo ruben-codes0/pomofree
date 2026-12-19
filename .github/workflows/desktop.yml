@@ -25,7 +25,17 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Validate Supabase desktop configuration
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$VITE_SUPABASE_URL" || (echo "::error::VITE_SUPABASE_URL repository secret is missing" && exit 1)
+          test -n "$VITE_SUPABASE_ANON_KEY" || (echo "::error::VITE_SUPABASE_ANON_KEY repository secret is missing" && exit 1)
       - run: npm run dist:linux
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-linux
@@ -43,6 +53,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run dist:win
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-windows
@@ -58,6 +71,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run dist:mac
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-macos
