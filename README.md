@@ -28,6 +28,7 @@ Pomofree is a local-first productivity timer with focus sessions, customizable b
 - Supabase
 - Lucide icons
 - PWA service worker
+- Electron desktop app
 
 ## Run locally
 
@@ -66,6 +67,12 @@ The English privacy policy is available in [PRIVACY_POLICY.md](PRIVACY_POLICY.md
 - `npm run build` - type-check and create the production build
 - `npm run lint` - run lint checks
 - `npm run preview` - preview the production build
+- `npm run electron:dev` - run the desktop app in development mode
+- `npm run electron:start` - build and run the desktop app
+- `npm run dist:linux` - package Linux AppImage and DEB builds
+- `npm run dist:win` - package a Windows NSIS installer
+- `npm run dist:mac` - package a macOS DMG
+- `npm run dist:desktop` - package Linux, Windows and macOS builds
 
 ## License
 
