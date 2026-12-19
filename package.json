@@ -2,6 +2,7 @@
   "name": "pomofree",
   "private": true,
   "license": "LicenseRef-Pomofree-NonCommercial",
+  "desktopName": "Pomofree",
   "description": "A calm, focused Pomodoro timer",
   "author": {
     "name": "Pomofree",
@@ -17,10 +18,10 @@
     "preview": "vite preview",
     "electron:start": "npm run build && electron .",
     "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173/pomofree/ && cross-env ELECTRON_START_URL=http://127.0.0.1:5173/pomofree/ electron .\"",
-    "dist:linux": "npm run build && electron-builder --linux",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:desktop": "npm run build && electron-builder -mwl"
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:desktop": "npm run build && electron-builder -mwl --publish never"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
@@ -60,7 +61,9 @@
         "AppImage",
         "deb"
       ],
-      "category": "Utility"
+      "category": "Utility",
+      "icon": "public/pomofree.svg",
+      "syncDesktopName": true
     },
     "deb": {
       "maintainer": "Pomofree <support@pomofree.app>"

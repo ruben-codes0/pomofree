@@ -23,7 +23,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-linux
-          path: release/*
+          path: |
+            release/*.AppImage
+            release/*.deb
 
   build-windows:
     runs-on: windows-latest
@@ -38,7 +40,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-windows
-          path: release/*
+          path: release/*.exe
 
   build-macos:
     runs-on: macos-latest
@@ -53,4 +55,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pomofree-macos
-          path: release/*
+          path: release/*.dmg
