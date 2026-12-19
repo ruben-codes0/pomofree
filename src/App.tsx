@@ -209,6 +209,9 @@ function writeSyncTombstones(ids: string[]) {
 }
 
 function getNotificationStatus() {
+  if (window.pomofreeDesktop?.isDesktop) {
+    return 'Desktop notifications active'
+  }
   if (!('Notification' in window)) return 'Notifications unavailable'
   if (Notification.permission === 'granted') return 'Notifications active'
   if (Notification.permission === 'denied') return 'Notifications blocked'
@@ -216,10 +219,16 @@ function getNotificationStatus() {
 }
 
 async function showCompletionNotification(mode: Mode) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return
-
   const title = mode === 'focus' ? 'Focus session complete' : 'Break complete'
   const body = mode === 'focus' ? 'Time for a well-earned break.' : 'Ready to focus again?'
+
+  if (window.pomofreeDesktop?.isDesktop) {
+    await window.pomofreeDesktop.showNotification(title, body)
+    return
+  }
+
+  if (!('Notification' in window) || Notification.permission !== 'granted') return
+
   const options: NotificationOptions & { vibrate?: number[] } = {
     body,
     icon: `${import.meta.env.BASE_URL}pomofree.svg`,
@@ -648,6 +657,13 @@ function App() {
   }, [running, remaining, duration, mode, settings, changeMode])
 
   async function requestNotifications() {
+    if (window.pomofreeDesktop?.isDesktop) {
+      setSettings((current) => ({
+        ...current,
+        notifications: true,
+      }))
+      return
+    }
     if (!('Notification' in window)) return
     const permission = await Notification.requestPermission()
     setSettings((current) => ({

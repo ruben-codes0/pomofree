@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron')
+const { app, BrowserWindow, Notification, ipcMain, shell } = require('electron')
 const path = require('node:path')
 
 function createWindow() {
@@ -14,6 +14,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   })
 
@@ -32,6 +33,26 @@ function createWindow() {
 
 app.whenReady().then(() => {
   createWindow()
+
+  ipcMain.handle('pomofree:show-notification', (_event, { title, body }) => {
+    if (!Notification.isSupported()) return false
+
+    const notification = new Notification({
+      title,
+      body,
+      silent: false,
+    })
+    notification.on('click', () => {
+      const window = BrowserWindow.getAllWindows()[0]
+      if (window) {
+        if (window.isMinimized()) window.restore()
+        window.show()
+        window.focus()
+      }
+    })
+    notification.show()
+    return true
+  })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
