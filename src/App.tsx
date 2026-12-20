@@ -45,7 +45,7 @@ interface SettingsState {
   shortSeconds: number
   longSeconds: number
   sound: boolean
-  soundName: 'bowl' | 'bell' | 'chime' | 'soft' | 'custom'
+  soundName: 'bowl' | 'bell' | 'chime' | 'glass' | 'drift' | 'custom'
   soundData: string
   notifications: boolean
   theme: Theme
@@ -54,6 +54,12 @@ interface SettingsState {
   tasksWidget: boolean
   notesWidget: boolean
   categories: FocusCategory[]
+  weeklyGoal: number
+  studyPreset: 'custom' | 'pomodoro' | 'exam' | 'deep'
+  deepWork: boolean
+  startLogin: boolean
+  restoreSession: boolean
+  dnd: boolean
 }
 
 const defaults: SettingsState = {
@@ -64,14 +70,20 @@ const defaults: SettingsState = {
   shortSeconds: 0,
   longSeconds: 0,
   sound: true,
-  soundName: 'bell',
+  soundName: 'chime',
   soundData: '',
   notifications: true,
   theme: 'light',
-  dailyGoal: 8,
-  autoStart: false,
+  dailyGoal: 4,
+  autoStart: true,
   tasksWidget: false,
   notesWidget: false,
+  weeklyGoal: 20,
+  studyPreset: 'pomodoro',
+  deepWork: false,
+  startLogin: false,
+  restoreSession: false,
+  dnd: false,
   categories: [
     { id: 'work', name: 'Work', color: '#ef7754' },
     { id: 'study', name: 'Study', color: '#78a58a' },
@@ -83,12 +95,22 @@ function readSettings(): SettingsState {
   try {
     const rawSaved = localStorage.getItem('pomofree-settings')
     const parsedSaved = rawSaved ? JSON.parse(rawSaved) as Partial<SettingsState> : {}
+    if (rawSaved && !localStorage.getItem('pomofree-v104-defaults-migrated')) {
+      parsedSaved.restoreSession = false
+      parsedSaved.soundName = 'chime'
+      localStorage.setItem('pomofree-v104-defaults-migrated', 'true')
+    }
+    if (rawSaved && !localStorage.getItem('pomofree-v103-defaults-migrated')) {
+      parsedSaved.dailyGoal = 4
+      parsedSaved.autoStart = true
+      localStorage.setItem('pomofree-v103-defaults-migrated', 'true')
+    }
     if (rawSaved && !localStorage.getItem('pomofree-bell-default-migrated')) {
-      if (parsedSaved.soundName === 'soft') parsedSaved.soundName = 'bell'
+      if (!parsedSaved.soundName || parsedSaved.soundName === ('soft' as string)) parsedSaved.soundName = 'glass'
       localStorage.setItem('pomofree-bell-default-migrated', 'true')
     }
     const saved = { ...defaults, ...parsedSaved } as SettingsState
-    if (!['bowl', 'bell', 'chime', 'soft', 'custom'].includes(saved.soundName)) saved.soundName = 'bell'
+    if (!['bowl', 'bell', 'chime', 'glass', 'drift', 'custom'].includes(saved.soundName)) saved.soundName = 'glass'
     if (!Array.isArray(saved.categories) || saved.categories.length === 0) saved.categories = defaults.categories
     return saved
   } catch {
@@ -109,6 +131,14 @@ function formatDuration(totalSeconds: number) {
     ? `${minutes} min ${seconds.toString().padStart(2, '0')} sec`
     : `${minutes} min`
 }
+
+const breakSuggestions = [
+  'Stand up and look at something far away for 20 seconds.',
+  'Drink a glass of water.',
+  'Do a slow shoulder and neck stretch.',
+  'Take 5 slow breaths and relax your jaw.',
+  'Walk around for a minute without checking your phone.',
+]
 
 function getModeDuration(settings: SettingsState, mode: Mode) {
   const secondsKey = `${mode}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds'
@@ -137,6 +167,8 @@ interface PomodoroTask {
   text: string
   completed: boolean
   categoryId?: string
+  starred?: boolean
+  dueDate?: string
 }
 
 interface RemotePomodoroSession {
@@ -328,18 +360,30 @@ async function playBell(settings: SettingsState) {
     return
   }
 
-  const oscillator = context.createOscillator()
-  const gain = context.createGain()
-  oscillator.type = settings.soundName === 'soft' ? 'sine' : 'triangle'
-  const frequencies = settings.soundName === 'chime' ? [523, 659, 784] : settings.soundName === 'soft' ? [440, 440] : [660, 880]
-  gain.gain.setValueAtTime(0.0001, now)
-  gain.gain.exponentialRampToValueAtTime(0.16, now + 0.02)
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9)
-  frequencies.forEach((frequency, index) => oscillator.frequency.setValueAtTime(frequency, now + index * 0.28))
-  oscillator.connect(gain)
-  gain.connect(context.destination)
-  oscillator.start()
-  oscillator.stop(now + 0.95)
+  const profiles: Record<'chime' | 'glass' | 'drift', number[][]> = {
+    chime: [[523.25, 659.25, 783.99]],
+    glass: [[880, 1174.66, 1318.51], [659.25, 880]],
+    drift: [[392, 523.25], [493.88, 587.33]],
+  }
+  const profile = profiles[settings.soundName as 'chime' | 'glass' | 'drift'] ?? profiles.glass
+
+  profile.forEach((notes, voiceIndex) => {
+    const gain = context.createGain()
+    gain.gain.setValueAtTime(0.0001, now + voiceIndex * 0.04)
+    gain.gain.exponentialRampToValueAtTime(0.11 / (voiceIndex + 1), now + 0.035 + voiceIndex * 0.04)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.25)
+    gain.connect(context.destination)
+
+    notes.forEach((frequency, index) => {
+      const oscillator = context.createOscillator()
+      oscillator.type = 'sine'
+      oscillator.frequency.setValueAtTime(frequency, now + voiceIndex * 0.04 + index * 0.16)
+      oscillator.detune.setValueAtTime(index % 2 === 0 ? -2 : 2, now)
+      oscillator.connect(gain)
+      oscillator.start(now + voiceIndex * 0.04)
+      oscillator.stop(now + 1.28)
+    })
+  })
 }
 
 function App() {
@@ -358,6 +402,30 @@ function App() {
   const [sessionDraft, setSessionDraft] = useState<PomodoroSession | null>(null)
   const [resetArmed, setResetArmed] = useState(false)
   const resetTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!settings.restoreSession) return
+    try {
+      const saved = JSON.parse(localStorage.getItem('pomofree-live-timer') || 'null') as {
+        endAt: number
+        mode: Mode
+      } | null
+      if (!saved || saved.endAt <= Date.now()) return
+      setMode(saved.mode)
+      setRemaining(Math.max(0, Math.ceil((saved.endAt - Date.now()) / 1000)))
+      setEndAt(saved.endAt)
+      setRunning(true)
+    } catch {
+      // Ignore malformed local timer state.
+    }
+  }, [])
+
+  useEffect(() => {
+    if (running && endAt) {
+      localStorage.setItem('pomofree-live-timer', JSON.stringify({ endAt, mode }))
+    } else {
+      localStorage.removeItem('pomofree-live-timer')
+    }
+  }, [running, endAt, mode])
   const [session, setSession] = useState<Session | null>(null)
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
   const [syncError, setSyncError] = useState('')
@@ -378,8 +446,11 @@ function App() {
     () => localStorage.getItem('pomofree-category') || 'work',
   )
   const [notes, setNotes] = useState(() => localStorage.getItem('pomofree-notes') || '')
+  const [notesTitle, setNotesTitle] = useState(() => localStorage.getItem('pomofree-notes-title') || 'Quick note')
+  const [notesSavedAt, setNotesSavedAt] = useState('')
   const [tasks, setTasks] = useState<PomodoroTask[]>(readTasks)
   const [newTask, setNewTask] = useState('')
+  const [newTaskDue, setNewTaskDue] = useState(() => new Date().toISOString().slice(0, 10))
   const [sessions, setSessions] = useState<PomodoroSession[]>(readSessions)
   const [liveSessionId, setLiveSessionId] = useState<string | null>(() =>
     readSessions().find((item) => item.status === 'live')?.completedAt || null,
@@ -391,10 +462,37 @@ function App() {
   })
   const completionHandled = useRef(false)
 
+  useEffect(() => {
+    if (!window.pomofreeDesktop) return
+    window.pomofreeDesktop.onTimerAction((action) => {
+      if (action === 'toggle') toggleTimer()
+      if (action === 'reset') resetTimer()
+    })
+  }, [toggleTimer, resetTimer])
+
   const duration = getModeDuration(settings, mode)
   const progress = duration > 0 ? ((duration - remaining) / duration) * 100 : 0
   const accent = mode === 'focus' ? '#ef7754' : '#78a58a'
   const focusStreak = getFocusStreak(sessions)
+  const weekStart = new Date()
+  weekStart.setDate(weekStart.getDate() - 6)
+  const weekStartKey = weekStart.toISOString().slice(0, 10)
+  const weekSessions = sessions.filter((item) =>
+    item.status === 'complete' && item.kind === 'focus' && item.date >= weekStartKey,
+  )
+  const weekHeatmap = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(weekStart)
+    day.setDate(day.getDate() + index)
+    const key = day.toISOString().slice(0, 10)
+    return weekSessions.filter((item) => item.date === key).length
+  })
+  const weekHours = weekSessions.reduce((total, item) =>
+    total + ((item.durationSeconds ?? item.duration * 60) / 3600),
+  0)
+  const categoryStats = settings.categories.map((category) => ({
+    ...category,
+    sessions: weekSessions.filter((item) => item.categoryId === category.id).length,
+  })).sort((a, b) => b.sessions - a.sessions)
   const ringStyle = {
     '--progress': `${progress * 3.6}deg`,
     '--accent': accent,
@@ -402,6 +500,7 @@ function App() {
 
   const changeMode = useCallback((nextMode: Mode) => {
     if (mode === 'focus' && nextMode !== 'focus') recordInterruptedSession()
+    if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
     haptic(6)
     setMode(nextMode)
     setRunning(false)
@@ -415,12 +514,46 @@ function App() {
   }, [settings])
 
   useEffect(() => {
+    if (!window.pomofreeDesktop) return
+    const controller = new AbortController()
+    fetch('https://api.github.com/repos/ruben-codes0/pomofree/releases/latest', {
+      signal: controller.signal,
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then((response) => response.ok ? response.json() : null)
+      .then((release: { tag_name?: string } | null) => {
+        if (!release?.tag_name) return
+        const latest = release.tag_name.replace(/^v/, '')
+        const current = import.meta.env.VITE_APP_VERSION
+        if (latest !== current) showFeedback(`Update available: v${latest}`)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    if (!window.pomofreeDesktop) return
+    void window.pomofreeDesktop.setLoginStart(settings.startLogin)
+  }, [])
+
+  useEffect(() => {
+    if (!window.pomofreeDesktop) return
+    void window.pomofreeDesktop.setDnd(settings.dnd && running && mode === 'focus')
+  }, [settings.dnd, running, mode])
+
+  useEffect(() => {
+    document.body.classList.toggle('deep-work', settings.deepWork && running && mode === 'focus')
+  }, [settings.deepWork, running, mode])
+
+  useEffect(() => {
     localStorage.setItem('pomofree-task', task)
   }, [task])
 
   useEffect(() => {
     localStorage.setItem('pomofree-notes', notes)
-  }, [notes])
+    localStorage.setItem('pomofree-notes-title', notesTitle)
+    setNotesSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+  }, [notes, notesTitle])
 
   useEffect(() => {
     localStorage.setItem('pomofree-tasks', JSON.stringify(tasks))
@@ -449,6 +582,7 @@ function App() {
   useEffect(() => {
     document.title = running ? `${formatTime(remaining)} · Pomofree` : 'Pomofree'
   }, [remaining, running])
+
 
   useEffect(() => {
     if (authMode !== 'signup') {
@@ -496,7 +630,7 @@ function App() {
   useEffect(() => {
     if (!running || !endAt) return
     const tick = () => setRemaining(Math.max(0, Math.ceil((endAt - Date.now()) / 1000)))
-    const interval = window.setInterval(tick, 250)
+    const interval = window.setInterval(tick, 500)
     return () => window.clearInterval(interval)
   }, [running, endAt])
 
@@ -514,7 +648,7 @@ function App() {
       })
     }
     updateLive()
-    const interval = window.setInterval(updateLive, 1000)
+    const interval = window.setInterval(updateLive, 5000)
     return () => window.clearInterval(interval)
   }, [running, liveSessionId])
 
@@ -523,6 +657,9 @@ function App() {
     completionHandled.current = true
     setRunning(false)
     setEndAt(null)
+    if (window.pomofreeDesktop) {
+      void window.pomofreeDesktop.setDnd(false)
+    }
 
     if (mode === 'focus') {
       const date = new Date().toISOString()
@@ -546,7 +683,7 @@ function App() {
     }
 
     if (settings.sound) void playBell(settings)
-    if (settings.notifications) void showCompletionNotification(mode)
+    if (settings.notifications && !settings.dnd) void showCompletionNotification(mode)
 
     window.setTimeout(() => {
       let nextMode: Mode = 'focus'
@@ -564,6 +701,7 @@ function App() {
 
   function toggleTimer() {
     if (running) {
+      if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
       haptic(8)
       showFeedback('Timer paused')
       setRunning(false)
@@ -602,6 +740,7 @@ function App() {
 
   function resetTimer() {
     recordInterruptedSession()
+    if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
     haptic(8)
     showFeedback('Timer reset')
     setRunning(false)
@@ -611,6 +750,7 @@ function App() {
 
   function skipInterval() {
     recordInterruptedSession()
+    if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
     haptic([8, 40, 8])
     showFeedback('Interval skipped')
     if (settings.sound) void playBell(settings)
@@ -629,6 +769,7 @@ function App() {
       if (event.code === 'Space') {
         event.preventDefault()
         if (running) {
+          if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
           setRunning(false)
           setEndAt(null)
         } else {
@@ -638,6 +779,7 @@ function App() {
           setRunning(true)
         }
       } else if (event.key.toLowerCase() === 'r') {
+        if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
         setRunning(false)
         setEndAt(null)
         setRemaining(duration)
@@ -1050,6 +1192,49 @@ function App() {
     toastTimeoutRef.current = window.setTimeout(() => setToast(''), 1800)
   }
 
+  function exportData() {
+    const payload = {
+      version: import.meta.env.VITE_APP_VERSION,
+      exportedAt: new Date().toISOString(),
+      settings,
+      sessions,
+      tasks,
+      notes,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `pomofree-backup-${new Date().toISOString().slice(0, 10)}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+    showFeedback('Backup exported')
+  }
+
+  async function importData(file: File) {
+    try {
+      const payload = JSON.parse(await file.text()) as {
+        settings?: SettingsState
+        sessions?: PomodoroSession[]
+        tasks?: typeof tasks
+        notes?: string
+      }
+      if (payload.settings) setSettings({ ...defaults, ...payload.settings })
+      if (Array.isArray(payload.sessions)) {
+        setSessions(payload.sessions)
+        saveSessions(payload.sessions)
+      }
+      if (Array.isArray(payload.tasks)) {
+        setTasks(payload.tasks)
+        localStorage.setItem('pomofree-tasks', JSON.stringify(payload.tasks))
+      }
+      if (typeof payload.notes === 'string') setNotes(payload.notes)
+      showFeedback('Backup imported')
+    } catch {
+      window.alert('The selected backup file is not valid.')
+    }
+  }
+
   function resetAllLocalData() {
     const remoteIds = sessions
       .filter((item) => item.status !== 'live')
@@ -1068,6 +1253,7 @@ function App() {
     setSettings(defaults)
     setTask('')
     setNotes('')
+    setNotesTitle('Quick note')
     setTasks([])
     setSessions([])
     setCompletedToday(0)
@@ -1120,9 +1306,16 @@ function App() {
     if (!text) return
     setTasks((current) => [
       ...current,
-      { id: crypto.randomUUID(), text, completed: false, categoryId: selectedCategoryId },
+      {
+        id: crypto.randomUUID(),
+        text,
+        completed: false,
+        categoryId: selectedCategoryId,
+        dueDate: newTaskDue || undefined,
+      },
     ])
     setNewTask('')
+    setNewTaskDue(new Date().toISOString().slice(0, 10))
   }
 
   function toggleTask(id: string) {
@@ -1135,6 +1328,12 @@ function App() {
     setTasks((current) => current.filter((item) => item.id !== id))
   }
 
+  function toggleTaskStar(id: string) {
+    setTasks((current) => current.map((item) =>
+      item.id === id ? { ...item, starred: !item.starred } : item,
+    ))
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -1143,12 +1342,13 @@ function App() {
           <span>pomofree</span>
         </button>
         <nav className="header-actions" aria-label="Application actions">
-          <button className="icon-button" aria-label="Open session history" onClick={() => setHistoryOpen(true)}>
+          <button className="icon-button" aria-label="Open session history" title="Session history" onClick={() => setHistoryOpen(true)}>
             <History size={18} />
           </button>
           <button
             className="icon-button"
             aria-label={settings.theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+            title={settings.theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
             onClick={() => setSettings((current) => ({
               ...current,
               theme: current.theme === 'dark' ? 'light' : 'dark',
@@ -1156,10 +1356,10 @@ function App() {
           >
             {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <button className="icon-button" aria-label="Open settings" onClick={() => setSettingsOpen(true)}>
+          <button className="icon-button" aria-label="Open settings" title="Settings" onClick={() => setSettingsOpen(true)}>
             <Settings size={18} />
           </button>
-          <button className="icon-button" aria-label="Open account" onClick={() => setAccountOpen(true)}>
+          <button className="icon-button" aria-label="Open account" title="Account" onClick={() => setAccountOpen(true)}>
             <CircleUserRound size={18} />
           </button>
         </nav>
@@ -1169,30 +1369,41 @@ function App() {
         <aside className="productivity-widget tasks-widget" aria-label="Tasks widget">
           <div className="widget-heading">
             <span><ListTodo size={15} /> Tasks</span>
-            <span className="widget-status">{tasks.filter((item) => !item.completed).length} open</span>
+            <span className="widget-status">{tasks.filter((item) => !item.completed).length} remaining</span>
           </div>
           <div className="task-list">
-            {tasks.map((item) => (
-              <div className={`task-list-item${item.completed ? ' completed' : ''}`} key={item.id}>
-                <button
-                  className="task-check"
-                  onClick={() => toggleTask(item.id)}
-                  aria-label={item.completed ? 'Mark task open' : 'Mark task complete'}
-                >
+            {tasks.filter((item) => !item.completed).sort((a, b) => {
+              if (a.starred !== b.starred) return a.starred ? -1 : 1
+              return (a.dueDate || '9999').localeCompare(b.dueDate || '9999')
+            }).map((item) => (
+              <div className={`task-list-item${item.completed ? ' completed' : ''}${item.starred ? ' starred' : ''}`} key={item.id}>
+                <button className="task-check" onClick={() => toggleTask(item.id)} aria-label={`Complete ${item.text}`}>
                   {item.completed && <Check size={12} />}
                 </button>
-                <button
-                  className="task-name"
-                  onClick={() => setTask(item.text)}
-                  title="Use as current task"
-                >
-                  {item.text}
+                <button className="task-name" onClick={() => setTask(item.text)} title="Use as current task">
+                  <span>{item.text}</span>
+                  {item.dueDate && <small>{new Date(`${item.dueDate}T12:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small>}
+                </button>
+                <button className="task-star" onClick={() => toggleTaskStar(item.id)} aria-label={item.starred ? 'Remove priority' : 'Prioritize task'}>
+                  {item.starred ? '★' : '☆'}
                 </button>
                 <button className="task-remove" onClick={() => removeTask(item.id)} aria-label={`Remove ${item.text}`}>
                   <X size={13} />
                 </button>
               </div>
             ))}
+            {tasks.some((item) => item.completed) && (
+              <details className="completed-task-group">
+                <summary>Completed ({tasks.filter((item) => item.completed).length})</summary>
+                {tasks.filter((item) => item.completed).map((item) => (
+                  <div className="task-list-item completed" key={item.id}>
+                    <button className="task-check" onClick={() => toggleTask(item.id)} aria-label={`Restore ${item.text}`}><Check size={12} /></button>
+                    <button className="task-name" onClick={() => setTask(item.text)}><span>{item.text}</span></button>
+                    <button className="task-remove" onClick={() => removeTask(item.id)} aria-label={`Remove ${item.text}`}><X size={13} /></button>
+                  </div>
+                ))}
+              </details>
+            )}
           </div>
           <form className="add-task-form" onSubmit={(event) => {
             event.preventDefault()
@@ -1201,8 +1412,16 @@ function App() {
             <input
               value={newTask}
               onChange={(event) => setNewTask(event.target.value)}
-              placeholder="Add a task..."
+              placeholder="Add a task"
               aria-label="New task"
+            />
+            <input
+              className="task-due-input"
+              type="date"
+              value={newTaskDue}
+              onChange={(event) => setNewTaskDue(event.target.value)}
+              aria-label="Due date"
+              title="Due date"
             />
             <button type="submit" aria-label="Add task"><Plus size={15} /></button>
           </form>
@@ -1213,14 +1432,25 @@ function App() {
         <aside className="productivity-widget notes-widget" aria-label="Notes widget">
           <div className="widget-heading">
             <span><NotebookText size={15} /> Notes</span>
-            <span className="widget-status">Local</span>
+            <span className="widget-status">{notesSavedAt ? `Saved ${notesSavedAt}` : 'Saved locally'}</span>
           </div>
+          <input
+            className="note-title"
+            value={notesTitle}
+            onChange={(event) => setNotesTitle(event.target.value)}
+            aria-label="Note title"
+            placeholder="Note title"
+          />
           <textarea
             value={notes}
             onChange={(event) => setNotes(event.target.value)}
             placeholder="Quick thoughts..."
             maxLength={1200}
           />
+          <div className="note-footer">
+            <span>{notes.trim() ? notes.trim().split(/\s+/).length : 0} words</span>
+            <button type="button" onClick={() => { setNotesTitle('Quick note'); setNotes('') }}>Clear</button>
+          </div>
         </aside>
       )}
 
@@ -1297,6 +1527,12 @@ function App() {
           <span><kbd>S</kbd> Skip</span>
           <span><kbd>R</kbd> Reset</span>
         </div>
+        {mode !== 'focus' && (
+          <div className="break-suggestion" role="status">
+            <Coffee size={16} />
+            <span>{breakSuggestions[completedToday % breakSuggestions.length]}</span>
+          </div>
+        )}
       </section>
 
       <aside className="stats-panel">
@@ -1311,6 +1547,16 @@ function App() {
             <span key={index} className={index < completedToday ? 'done' : ''} />
           ))}
         </div>
+        <div className="week-heatmap" aria-label="Focus activity for the last seven days">
+          {weekHeatmap.map((count, index) => (
+            <span
+              key={index}
+              className={count > 0 ? 'active' : ''}
+              style={{ '--heat-level': Math.min(count, 4) } as CSSProperties}
+              title={`${count} session${count === 1 ? '' : 's'}`}
+            />
+          ))}
+        </div>
         <div className="goal-row">
           <span>Daily goal</span>
           <span>{Math.min(completedToday, settings.dailyGoal)} / {settings.dailyGoal}</span>
@@ -1318,6 +1564,14 @@ function App() {
         <div className="streak-row">
           <span>Focus streak</span>
           <strong>{focusStreak} day{focusStreak === 1 ? '' : 's'}</strong>
+        </div>
+        <div className="category-breakdown">
+          {categoryStats.map((category) => (
+            <div key={category.id}>
+              <span><i style={{ background: category.color }} />{category.name}</span>
+              <strong>{category.sessions}</strong>
+            </div>
+          ))}
         </div>
         <button className="history-mobile-link" onClick={() => setHistoryOpen(true)}>
           <History size={14} /> Session history
@@ -1392,33 +1646,50 @@ function App() {
               </label>
               <label className="toggle-setting">
                 <span><Volume2 size={17} /> Sound</span>
-                <input type="checkbox" checked={settings.sound} onChange={(event) => setSettings((current) => ({ ...current, sound: event.target.checked }))} />
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.sound} onChange={(event) => setSettings((current) => ({ ...current, sound: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
               </label>
               <label className="toggle-setting">
                 <span><Clock3 size={17} /> Auto-start next interval</span>
-                <input type="checkbox" checked={settings.autoStart} onChange={(event) => setSettings((current) => ({ ...current, autoStart: event.target.checked }))} />
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.autoStart} onChange={(event) => setSettings((current) => ({ ...current, autoStart: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
               </label>
               <label className="toggle-setting">
                 <span><ListTodo size={17} /> Tasks widget</span>
-                <input type="checkbox" checked={settings.tasksWidget} onChange={(event) => setSettings((current) => ({ ...current, tasksWidget: event.target.checked }))} />
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.tasksWidget} onChange={(event) => setSettings((current) => ({ ...current, tasksWidget: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
               </label>
               <label className="toggle-setting">
                 <span><NotebookText size={17} /> Notes widget</span>
-                <input type="checkbox" checked={settings.notesWidget} onChange={(event) => setSettings((current) => ({ ...current, notesWidget: event.target.checked }))} />
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.notesWidget} onChange={(event) => setSettings((current) => ({ ...current, notesWidget: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
               </label>
               <div className="sound-picker">
                 <span>Timer sound</span>
                 <select
                   value={settings.soundName}
-                  onChange={(event) => setSettings((current) => ({
-                    ...current,
-                    soundName: event.target.value as SettingsState['soundName'],
-                  }))}
+                  onChange={(event) => {
+                    const next = {
+                      ...settings,
+                      soundName: event.target.value as SettingsState['soundName'],
+                    }
+                    setSettings(next)
+                    void playBell(next)
+                  }}
                 >
-                  <option value="bowl">Singing bowl</option>
-                  <option value="bell">Classic bell</option>
-                  <option value="chime">Soft chime</option>
-                  <option value="soft">Gentle tone</option>
+                  <option value="chime">Quiet Chime</option>
+                  <option value="bell">Warm Bell</option>
+                  <option value="glass">Soft Arrival</option>
+                  <option value="drift">Calm Drift</option>
+                  <option value="bowl">Singing Bowl</option>
                   {settings.soundName === 'custom' && <option value="custom">Custom sound</option>}
                 </select>
               </div>
@@ -1445,14 +1716,17 @@ function App() {
               </div>
               <label className="toggle-setting">
                 <span><Bell size={17} /> Notifications at interval end</span>
-                <input
-                  type="checkbox"
-                  checked={settings.notifications}
-                  onChange={(event) => {
-                    if (event.target.checked) void requestNotifications()
-                    else setSettings((current) => ({ ...current, notifications: false }))
-                  }}
-                />
+                <span className="toggle-control">
+                  <input
+                    type="checkbox"
+                    checked={settings.notifications}
+                    onChange={(event) => {
+                      if (event.target.checked) void requestNotifications()
+                      else setSettings((current) => ({ ...current, notifications: false }))
+                    }}
+                  />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
               </label>
               <button className="notification-setting" onClick={() => {
                 void requestNotifications()
@@ -1466,6 +1740,89 @@ function App() {
                 </span>
                 <ChevronRight size={17} />
               </button>
+            </section>
+            <section className="settings-section">
+              <h3>Study mode</h3>
+              <div className="sound-picker">
+                <span>Preset</span>
+                <select
+                  value={settings.studyPreset}
+                  onChange={(event) => {
+                    const studyPreset = event.target.value as SettingsState['studyPreset']
+                    setSettings((current) => {
+                      if (studyPreset === 'exam') return { ...current, studyPreset, focus: 45, short: 10, long: 20, dailyGoal: 4, autoStart: true }
+                      if (studyPreset === 'deep') return { ...current, studyPreset, focus: 90, short: 15, long: 30, dailyGoal: 3, autoStart: true, deepWork: true }
+                      if (studyPreset === 'pomodoro') return { ...current, studyPreset, focus: 25, short: 5, long: 15, dailyGoal: 4, autoStart: true }
+                      return { ...current, studyPreset }
+                    })
+                  }}
+                >
+                  <option value="pomodoro">Classic Pomodoro</option>
+                  <option value="deep">Deep Study - 90 min</option>
+                  <option value="exam">Exam Review - 45 min</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <label className="number-setting">
+                <span>Weekly goal</span>
+                <div>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={settings.weeklyGoal}
+                    onChange={(event) => setSettings((current) => ({
+                      ...current,
+                      weeklyGoal: Math.max(1, Math.min(100, Number(event.target.value) || 1)),
+                    }))}
+                  />
+                  <span>sessions</span>
+                </div>
+              </label>
+              <div className="study-progress">
+                <div><strong>{weekSessions.length}</strong><span>sessions / 7 days</span></div>
+                <div><strong>{weekHours.toFixed(1)}h</strong><span>focused</span></div>
+                <div><strong>{focusStreak}</strong><span>day streak</span></div>
+              </div>
+              <label className="toggle-setting">
+                <span><Clock3 size={17} /> Deep Work mode</span>
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.deepWork} onChange={(event) => setSettings((current) => ({ ...current, deepWork: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
+              </label>
+              <label className="toggle-setting">
+                <span><Moon size={17} /> Do Not Disturb</span>
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.dnd} onChange={(event) => setSettings((current) => ({ ...current, dnd: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
+              </label>
+            </section>
+            <section className="settings-section">
+              <h3>Desktop</h3>
+              <label className="toggle-setting">
+                <span><Clock3 size={17} /> Start Pomofree at login</span>
+                <span className="toggle-control">
+                  <input
+                    type="checkbox"
+                    checked={settings.startLogin}
+                    onChange={(event) => {
+                      const startLogin = event.target.checked
+                      setSettings((current) => ({ ...current, startLogin }))
+                      void window.pomofreeDesktop?.setLoginStart(startLogin)
+                    }}
+                  />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
+              </label>
+              <label className="toggle-setting">
+                <span><RotateCcw size={17} /> Restore timer after restart</span>
+                <span className="toggle-control">
+                  <input type="checkbox" checked={settings.restoreSession} onChange={(event) => setSettings((current) => ({ ...current, restoreSession: event.target.checked }))} />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
+              </label>
             </section>
             <section className="settings-section category-settings">
               <h3>Focus categories</h3>
@@ -1537,7 +1894,25 @@ function App() {
                 <Trash2 size={17} />
                 {resetArmed ? 'Tap again within 3 seconds to reset' : 'Reset all local data'}
               </button>
+              <div className="backup-actions">
+                <button type="button" onClick={exportData}>Export backup</button>
+                <label>
+                  Import backup
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      if (file) void importData(file)
+                      event.target.value = ''
+                    }}
+                  />
+                </label>
+              </div>
             </section>
+            <div className="app-version" aria-label={`Pomofree version ${import.meta.env.VITE_APP_VERSION}`}>
+              Pomofree <span>v{import.meta.env.VITE_APP_VERSION}</span>
+            </div>
           </aside>
         </div>
       )}

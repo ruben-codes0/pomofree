@@ -9,7 +9,7 @@ on:
       tag:
         description: "Existing release tag to receive the desktop builds"
         required: true
-        default: "v1.0.0"
+        default: "v1.0.4"
         type: string
 
 permissions:
