@@ -9,34 +9,40 @@ if (!gotSingleInstanceLock) {
   app.quit()
 }
 
-function setLinuxDnd(enabled) {
+const dndSettings = [
+  ['org.gnome.desktop.notifications', 'show-banners'],
+  ['org.gnome.desktop.notifications', 'show-in-lock-screen'],
+  ['org.gnome.desktop.notifications', 'enable-sound-alerts'],
+]
+
+function runGSettings(args) {
+  return new Promise((resolve) => {
+    execFile('gsettings', args, (error, stdout) => {
+      resolve({ error, stdout: stdout.trim() })
+    })
+  })
+}
+
+async function setLinuxDnd(enabled) {
   if (process.platform !== 'linux') return false
 
-  const settings = [
-    ['org.gnome.desktop.notifications', 'show-banners'],
-    ['org.gnome.desktop.notifications', 'show-in-lock-screen'],
-    ['org.gnome.desktop.notifications', 'enable-sound-alerts'],
-  ]
-  let handled = false
-
-  settings.forEach(([schema, key]) => {
+  await Promise.all(dndSettings.map(async ([schema, key]) => {
     const stateKey = `${schema}:${key}`
     if (enabled) {
-      execFile('gsettings', ['get', schema, key], (error, stdout) => {
-        if (error) return
-        dndPreviousValues[stateKey] = stdout.trim()
-        execFile('gsettings', ['set', schema, key, 'false'])
-      })
+      if (!Object.prototype.hasOwnProperty.call(dndPreviousValues, stateKey)) {
+        const current = await runGSettings(['get', schema, key])
+        if (!current.error) dndPreviousValues[stateKey] = current.stdout
+      }
+      await runGSettings(['set', schema, key, 'false'])
     } else if (Object.prototype.hasOwnProperty.call(dndPreviousValues, stateKey)) {
-      execFile('gsettings', ['set', schema, key, dndPreviousValues[stateKey]], () => {
-        delete dndPreviousValues[stateKey]
-      })
+      await runGSettings(['set', schema, key, dndPreviousValues[stateKey]])
+      delete dndPreviousValues[stateKey]
     } else {
-      execFile('gsettings', ['reset', schema, key])
+      await runGSettings(['reset', schema, key])
     }
-    handled = true
-  })
-  return handled
+  }))
+
+  return true
 }
 
 function createWindow() {

@@ -657,9 +657,6 @@ function App() {
     completionHandled.current = true
     setRunning(false)
     setEndAt(null)
-    if (window.pomofreeDesktop) {
-      void window.pomofreeDesktop.setDnd(false)
-    }
 
     if (mode === 'focus') {
       const date = new Date().toISOString()
@@ -683,7 +680,16 @@ function App() {
     }
 
     if (settings.sound) void playBell(settings)
-    if (settings.notifications && !settings.dnd) void showCompletionNotification(mode)
+    if (settings.notifications) {
+      void (async () => {
+        if (window.pomofreeDesktop) {
+          await window.pomofreeDesktop.setDnd(false)
+        }
+        await showCompletionNotification(mode)
+      })()
+    } else if (window.pomofreeDesktop) {
+      void window.pomofreeDesktop.setDnd(false)
+    }
 
     window.setTimeout(() => {
       let nextMode: Mode = 'focus'
