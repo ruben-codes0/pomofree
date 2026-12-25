@@ -45,8 +45,13 @@ interface SettingsState {
   shortSeconds: number
   longSeconds: number
   sound: boolean
-  soundName: 'bowl' | 'bell' | 'chime' | 'glass' | 'drift' | 'custom'
+  soundVolume: number
+  soundName: 'bowl' | 'bell' | 'chime' | 'glass' | 'drift' | 'wood' | 'digital' | 'custom'
   soundData: string
+  ambientEnabled: boolean
+  ambientName: 'rain' | 'fan' | 'ocean' | 'cafe'
+  ambientVolume: number
+  background: 'gradient' | 'sunset' | 'forest' | 'ocean' | 'midnight'
   notifications: boolean
   theme: Theme
   dailyGoal: number
@@ -70,8 +75,13 @@ const defaults: SettingsState = {
   shortSeconds: 0,
   longSeconds: 0,
   sound: true,
+  soundVolume: 80,
   soundName: 'chime',
   soundData: '',
+  ambientEnabled: false,
+  ambientName: 'rain',
+  ambientVolume: 35,
+  background: 'gradient',
   notifications: true,
   theme: 'light',
   dailyGoal: 4,
@@ -110,7 +120,11 @@ function readSettings(): SettingsState {
       localStorage.setItem('pomofree-bell-default-migrated', 'true')
     }
     const saved = { ...defaults, ...parsedSaved } as SettingsState
-    if (!['bowl', 'bell', 'chime', 'glass', 'drift', 'custom'].includes(saved.soundName)) saved.soundName = 'glass'
+    if (!['bowl', 'bell', 'chime', 'glass', 'drift', 'wood', 'digital', 'custom'].includes(saved.soundName)) saved.soundName = 'glass'
+    saved.soundVolume = Math.max(0, Math.min(100, Number(saved.soundVolume) || 0))
+    saved.ambientVolume = Math.max(0, Math.min(100, Number(saved.ambientVolume) || 0))
+    if (!['rain', 'fan', 'ocean', 'cafe'].includes(saved.ambientName)) saved.ambientName = 'rain'
+    if (!['gradient', 'sunset', 'forest', 'ocean', 'midnight'].includes(saved.background)) saved.background = 'gradient'
     if (!Array.isArray(saved.categories) || saved.categories.length === 0) saved.categories = defaults.categories
     return saved
   } catch {
@@ -293,6 +307,92 @@ function getFocusStreak(sessions: PomodoroSession[]) {
 
 let bellAudio: HTMLAudioElement | null = null
 let bellAudioSource = ''
+let synthAudioContext: AudioContext | null = null
+let ambientSource: AudioBufferSourceNode | null = null
+let ambientGain: GainNode | null = null
+let ambientFilter: BiquadFilterNode | null = null
+
+function getSynthAudioContext() {
+  if (!synthAudioContext) {
+    const AudioContextConstructor = window.AudioContext
+      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioContextConstructor) return null
+    synthAudioContext = new AudioContextConstructor()
+  }
+  if (synthAudioContext.state === 'suspended') void synthAudioContext.resume()
+  return synthAudioContext
+}
+
+function getSoundVolume(settings: SettingsState) {
+  return Math.max(0, Math.min(1, settings.soundVolume / 100))
+}
+
+function stopAmbient() {
+  if (ambientSource) {
+    try {
+      ambientSource.stop()
+    } catch {
+      // The source may already be stopped.
+    }
+  }
+  ambientSource?.disconnect()
+  ambientGain?.disconnect()
+  ambientFilter?.disconnect()
+  ambientSource = null
+  ambientGain = null
+  ambientFilter = null
+}
+
+function updateAmbient(settings: SettingsState) {
+  stopAmbient()
+  if (!settings.ambientEnabled || settings.ambientVolume <= 0) return
+
+  const context = getSynthAudioContext()
+  if (!context) return
+  if (context.state === 'suspended') void context.resume()
+
+  const seconds = 3
+  const buffer = context.createBuffer(1, context.sampleRate * seconds, context.sampleRate)
+  const channel = buffer.getChannelData(0)
+  let brown = 0
+  for (let index = 0; index < channel.length; index += 1) {
+    const white = Math.random() * 2 - 1
+    brown = (brown + 0.02 * white) / 1.02
+    const shaped = settings.ambientName === 'fan' ? brown * 3.5 : white * 0.55 + brown * 1.8
+    channel[index] = shaped
+  }
+
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  source.loop = true
+
+  const filter = context.createBiquadFilter()
+  if (settings.ambientName === 'rain') {
+    filter.type = 'highpass'
+    filter.frequency.value = 1600
+  } else if (settings.ambientName === 'ocean') {
+    filter.type = 'bandpass'
+    filter.frequency.value = 700
+    filter.Q.value = 0.7
+  } else if (settings.ambientName === 'cafe') {
+    filter.type = 'lowpass'
+    filter.frequency.value = 2600
+  } else {
+    filter.type = 'lowpass'
+    filter.frequency.value = 900
+  }
+
+  const gain = context.createGain()
+  gain.gain.value = Math.max(0, Math.min(0.35, settings.ambientVolume / 100 * 0.18))
+  source.connect(filter)
+  filter.connect(gain)
+  gain.connect(context.destination)
+  source.start()
+
+  ambientSource = source
+  ambientGain = gain
+  ambientFilter = filter
+}
 
 function getBellAudioSource(settings: SettingsState) {
   if (settings.soundName === 'custom' && settings.soundData) return settings.soundData
@@ -301,7 +401,11 @@ function getBellAudioSource(settings: SettingsState) {
 }
 
 async function prepareBellAudio(settings: SettingsState) {
-  if (!settings.sound || !['bell', 'custom'].includes(settings.soundName)) return
+  if (!settings.sound) return
+  if (!['bell', 'custom'].includes(settings.soundName)) {
+    void getSynthAudioContext()?.resume()
+    return
+  }
   const source = getBellAudioSource(settings)
   if (!source) return
   if (!bellAudio || bellAudioSource !== source) {
@@ -310,7 +414,7 @@ async function prepareBellAudio(settings: SettingsState) {
     bellAudioSource = source
   }
   bellAudio.preload = 'auto'
-  bellAudio.volume = 1
+  bellAudio.volume = getSoundVolume(settings)
   bellAudio.load()
   try {
     await bellAudio.play()
@@ -330,7 +434,7 @@ async function playBell(settings: SettingsState) {
       bellAudioSource = source
     }
     bellAudio.preload = 'auto'
-    bellAudio.volume = 1
+    bellAudio.volume = getSoundVolume(settings)
     bellAudio.currentTime = 0
     try {
       await bellAudio.play()
@@ -340,12 +444,14 @@ async function playBell(settings: SettingsState) {
     return
   }
 
-  const context = new AudioContext()
+  if (getSoundVolume(settings) <= 0) return
+  const context = getSynthAudioContext()
+  if (!context) return
   const now = context.currentTime
   if (settings.soundName === 'bowl') {
     const gain = context.createGain()
     gain.gain.setValueAtTime(0.0001, now)
-    gain.gain.exponentialRampToValueAtTime(0.13, now + 0.04)
+    gain.gain.exponentialRampToValueAtTime(0.13 * getSoundVolume(settings), now + 0.04)
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2)
     gain.connect(context.destination)
     ;[174, 261.63, 348.83, 523.25].forEach((frequency, index) => {
@@ -360,23 +466,33 @@ async function playBell(settings: SettingsState) {
     return
   }
 
-  const profiles: Record<'chime' | 'glass' | 'drift', number[][]> = {
+  const profiles: Record<'chime' | 'glass' | 'drift' | 'wood' | 'digital', number[][]> = {
     chime: [[523.25, 659.25, 783.99]],
     glass: [[880, 1174.66, 1318.51], [659.25, 880]],
     drift: [[392, 523.25], [493.88, 587.33]],
+    wood: [[440, 587.33, 659.25]],
+    digital: [[880, 987.77], [659.25, 880]],
   }
-  const profile = profiles[settings.soundName as 'chime' | 'glass' | 'drift'] ?? profiles.glass
+  const profile = profiles[settings.soundName as 'chime' | 'glass' | 'drift' | 'wood' | 'digital'] ?? profiles.glass
 
   profile.forEach((notes, voiceIndex) => {
     const gain = context.createGain()
     gain.gain.setValueAtTime(0.0001, now + voiceIndex * 0.04)
-    gain.gain.exponentialRampToValueAtTime(0.11 / (voiceIndex + 1), now + 0.035 + voiceIndex * 0.04)
+    gain.gain.exponentialRampToValueAtTime(
+      (settings.soundName === 'digital' ? 0.09 : settings.soundName === 'wood' ? 0.14 : 0.11)
+        * getSoundVolume(settings) / (voiceIndex + 1),
+      now + 0.035 + voiceIndex * 0.04,
+    )
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.25)
     gain.connect(context.destination)
 
     notes.forEach((frequency, index) => {
       const oscillator = context.createOscillator()
-      oscillator.type = 'sine'
+      oscillator.type = settings.soundName === 'digital'
+        ? 'square'
+        : settings.soundName === 'wood'
+          ? 'triangle'
+          : 'sine'
       oscillator.frequency.setValueAtTime(frequency, now + voiceIndex * 0.04 + index * 0.16)
       oscillator.detune.setValueAtTime(index % 2 === 0 ? -2 : 2, now)
       oscillator.connect(gain)
@@ -510,8 +626,14 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme
+    document.body.dataset.background = settings.background
     localStorage.setItem('pomofree-settings', JSON.stringify(settings))
   }, [settings])
+
+  useEffect(() => {
+    updateAmbient(settings)
+    return () => stopAmbient()
+  }, [settings.ambientEnabled, settings.ambientName, settings.ambientVolume])
 
   useEffect(() => {
     if (!window.pomofreeDesktop) return
@@ -1696,9 +1818,95 @@ function App() {
                   <option value="glass">Soft Arrival</option>
                   <option value="drift">Calm Drift</option>
                   <option value="bowl">Singing Bowl</option>
+                  <option value="wood">Soft Wood</option>
+                  <option value="digital">Digital Beep</option>
                   {settings.soundName === 'custom' && <option value="custom">Custom sound</option>}
                 </select>
               </div>
+              <label className="volume-setting">
+                <span>
+                  <Volume2 size={17} />
+                  Volume
+                </span>
+                <div className="volume-control">
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="5"
+                    value={settings.soundVolume}
+                    aria-label="Timer sound volume"
+                    onChange={(event) => {
+                      const soundVolume = Math.max(0, Math.min(100, Number(event.target.value) || 0))
+                      setSettings((current) => ({ ...current, soundVolume }))
+                    }}
+                    onPointerUp={(event) => void playBell({
+                      ...settings,
+                      soundVolume: Number(event.currentTarget.value),
+                    })}
+                    onKeyUp={(event) => {
+                      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+                        void playBell({
+                          ...settings,
+                          soundVolume: Number(event.currentTarget.value),
+                        })
+                      }
+                    }}
+                  />
+                  <span>{settings.soundVolume}%</span>
+                </div>
+              </label>
+              <label className="toggle-setting">
+                <span><Volume2 size={17} /> Ambient sound</span>
+                <span className="toggle-control">
+                  <input
+                    type="checkbox"
+                    checked={settings.ambientEnabled}
+                    onChange={(event) => setSettings((current) => ({
+                      ...current,
+                      ambientEnabled: event.target.checked,
+                    }))}
+                  />
+                  <span className="toggle-track" aria-hidden="true"><span /></span>
+                </span>
+              </label>
+              {settings.ambientEnabled && (
+                <>
+                  <div className="sound-picker">
+                    <span>Ambient type</span>
+                    <select
+                      value={settings.ambientName}
+                      onChange={(event) => setSettings((current) => ({
+                        ...current,
+                        ambientName: event.target.value as SettingsState['ambientName'],
+                      }))}
+                    >
+                      <option value="rain">Soft Rain</option>
+                      <option value="fan">White Fan</option>
+                      <option value="ocean">Ocean Waves</option>
+                      <option value="cafe">Cafe Hum</option>
+                    </select>
+                  </div>
+                  <label className="volume-setting">
+                    <span><Volume2 size={17} /> Ambient volume</span>
+                    <div className="volume-control">
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="5"
+                        value={settings.ambientVolume}
+                        aria-label="Ambient sound volume"
+                        onChange={(event) => setSettings((current) => ({
+                          ...current,
+                          ambientVolume: Math.max(0, Math.min(100, Number(event.target.value) || 0)),
+                        }))}
+                      />
+                      <span>{settings.ambientVolume}%</span>
+                    </div>
+                  </label>
+                </>
+              )}
               <div className="sound-actions">
                 <label className="upload-button">
                   <Upload size={16} /> Upload MP3
@@ -1746,6 +1954,22 @@ function App() {
                 </span>
                 <ChevronRight size={17} />
               </button>
+              <div className="sound-picker">
+                <span>Background</span>
+                <select
+                  value={settings.background}
+                  onChange={(event) => setSettings((current) => ({
+                    ...current,
+                    background: event.target.value as SettingsState['background'],
+                  }))}
+                >
+                  <option value="gradient">Soft Gradient</option>
+                  <option value="sunset">Warm Sunset</option>
+                  <option value="forest">Forest</option>
+                  <option value="ocean">Ocean Night</option>
+                  <option value="midnight">Midnight</option>
+                </select>
+              </div>
             </section>
             <section className="settings-section">
               <h3>Study mode</h3>

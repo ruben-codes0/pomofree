@@ -13,6 +13,8 @@ Pomofree is a local-first productivity timer with focus sessions, customizable b
 - Task lists and a quick notes widget
 - Custom timer durations and daily goals
 - Light and dark themes
+- Optional ambient rain, fan, ocean and cafe sounds
+- Calm gradient, sunset, forest, ocean and midnight backgrounds
 - Organic and classic completion sounds
 - Desktop notifications and vibration feedback
 - Keyboard shortcuts

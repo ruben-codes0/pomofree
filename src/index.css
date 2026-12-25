@@ -56,6 +56,54 @@ body {
   color: var(--text);
 }
 
+body[data-background='sunset'] {
+  background:
+    radial-gradient(circle at 70% 24%, rgba(245, 182, 126, 0.24), transparent 24rem),
+    linear-gradient(145deg, #6d4a52 0%, #322d3a 48%, var(--page) 100%);
+}
+
+:root[data-theme='light'] body[data-background='sunset'] {
+  background:
+    radial-gradient(circle at 70% 24%, rgba(239, 119, 84, 0.18), transparent 24rem),
+    linear-gradient(145deg, #f7d6b6 0%, #ead3d7 48%, var(--page) 100%);
+}
+
+body[data-background='forest'] {
+  background:
+    radial-gradient(circle at 25% 20%, rgba(120, 165, 138, 0.19), transparent 22rem),
+    linear-gradient(145deg, #18352f 0%, #10251f 48%, var(--page) 100%);
+}
+
+:root[data-theme='light'] body[data-background='forest'] {
+  background:
+    radial-gradient(circle at 25% 20%, rgba(120, 165, 138, 0.20), transparent 22rem),
+    linear-gradient(145deg, #dce8dd 0%, #edf1e8 48%, var(--page) 100%);
+}
+
+body[data-background='ocean'] {
+  background:
+    radial-gradient(circle at 68% 28%, rgba(112, 157, 184, 0.20), transparent 24rem),
+    linear-gradient(145deg, #17384a 0%, #152635 48%, var(--page) 100%);
+}
+
+:root[data-theme='light'] body[data-background='ocean'] {
+  background:
+    radial-gradient(circle at 68% 28%, rgba(112, 157, 184, 0.18), transparent 24rem),
+    linear-gradient(145deg, #d5e6ec 0%, #e9edf0 48%, var(--page) 100%);
+}
+
+body[data-background='midnight'] {
+  background:
+    radial-gradient(circle at 50% 20%, rgba(125, 143, 199, 0.16), transparent 20rem),
+    linear-gradient(145deg, #17182d 0%, #0d1020 48%, var(--page) 100%);
+}
+
+:root[data-theme='light'] body[data-background='midnight'] {
+  background:
+    radial-gradient(circle at 50% 20%, rgba(125, 143, 199, 0.14), transparent 20rem),
+    linear-gradient(145deg, #dfe1f0 0%, #ebeaf2 48%, var(--page) 100%);
+}
+
 button, input { font: inherit; }
 button { color: inherit; }
 
@@ -932,6 +980,41 @@ button { color: inherit; }
   color: var(--text);
   padding: 0 8px;
   outline: 0;
+}
+
+.volume-setting {
+  min-height: 58px;
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.volume-setting > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.volume-control {
+  display: grid;
+  grid-template-columns: 1fr 42px;
+  align-items: center;
+  gap: 10px;
+}
+
+.volume-control input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.volume-control > span {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .sound-actions {
