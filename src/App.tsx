@@ -28,7 +28,7 @@ import {
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, setAuthPersistence, supabase } from './lib/supabase'
 
-type Mode = 'focus' | 'short' | 'long'
+type Mode = 'focus' | 'short' | 'long' | 'stopwatch'
 type Theme = 'dark' | 'light'
 
 interface FocusCategory {
@@ -49,7 +49,7 @@ interface SettingsState {
   soundName: 'bowl' | 'bell' | 'chime' | 'glass' | 'drift' | 'wood' | 'digital' | 'custom'
   soundData: string
   ambientEnabled: boolean
-  ambientName: 'rain' | 'fan' | 'ocean' | 'cafe'
+  ambientName: 'rain' | 'forest' | 'ocean' | 'fan' | 'cafe'
   ambientVolume: number
   background: 'gradient' | 'sunset' | 'forest' | 'ocean' | 'midnight'
   notifications: boolean
@@ -123,7 +123,7 @@ function readSettings(): SettingsState {
     if (!['bowl', 'bell', 'chime', 'glass', 'drift', 'wood', 'digital', 'custom'].includes(saved.soundName)) saved.soundName = 'glass'
     saved.soundVolume = Math.max(0, Math.min(100, Number(saved.soundVolume) || 0))
     saved.ambientVolume = Math.max(0, Math.min(100, Number(saved.ambientVolume) || 0))
-    if (!['rain', 'fan', 'ocean', 'cafe'].includes(saved.ambientName)) saved.ambientName = 'rain'
+    if (!['rain', 'forest', 'ocean', 'fan', 'cafe'].includes(saved.ambientName)) saved.ambientName = 'rain'
     if (!['gradient', 'sunset', 'forest', 'ocean', 'midnight'].includes(saved.background)) saved.background = 'gradient'
     if (!Array.isArray(saved.categories) || saved.categories.length === 0) saved.categories = defaults.categories
     return saved
@@ -138,12 +138,28 @@ function formatTime(seconds: number) {
   return `${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
 }
 
+function formatStopwatch(seconds: number) {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const secs = seconds % 60
+  return hours > 0
+    ? `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+    : `${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+}
+
 function formatDuration(totalSeconds: number) {
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   return seconds > 0
     ? `${minutes} min ${seconds.toString().padStart(2, '0')} sec`
     : `${minutes} min`
+}
+
+function formatFocusedDuration(totalSeconds: number) {
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  return `${minutes}m`
 }
 
 const breakSuggestions = [
@@ -155,6 +171,7 @@ const breakSuggestions = [
 ]
 
 function getModeDuration(settings: SettingsState, mode: Mode) {
+  if (mode === 'stopwatch') return 0
   const secondsKey = `${mode}Seconds` as 'focusSeconds' | 'shortSeconds' | 'longSeconds'
   return settings[mode] * 60 + settings[secondsKey]
 }
@@ -311,6 +328,7 @@ let synthAudioContext: AudioContext | null = null
 let ambientSource: AudioBufferSourceNode | null = null
 let ambientGain: GainNode | null = null
 let ambientFilter: BiquadFilterNode | null = null
+let ambientMedia: HTMLAudioElement | null = null
 
 function getSynthAudioContext() {
   if (!synthAudioContext) {
@@ -328,6 +346,11 @@ function getSoundVolume(settings: SettingsState) {
 }
 
 function stopAmbient() {
+  if (ambientMedia) {
+    ambientMedia.pause()
+    ambientMedia.currentTime = 0
+  }
+  ambientMedia = null
   if (ambientSource) {
     try {
       ambientSource.stop()
@@ -346,6 +369,24 @@ function stopAmbient() {
 function updateAmbient(settings: SettingsState) {
   stopAmbient()
   if (!settings.ambientEnabled || settings.ambientVolume <= 0) return
+
+  const naturalSounds: Partial<Record<SettingsState['ambientName'], string>> = {
+    rain: 'rain.wav',
+    forest: 'forest.wav',
+    ocean: 'ocean.wav',
+  }
+  const naturalFile = naturalSounds[settings.ambientName]
+  if (naturalFile) {
+    const media = new Audio(`${import.meta.env.BASE_URL}${naturalFile}`)
+    media.loop = true
+    media.preload = 'auto'
+    media.volume = Math.max(0, Math.min(1, settings.ambientVolume / 100))
+    ambientMedia = media
+    void media.play().catch(() => {
+      // Safari may defer ambient playback until the next user gesture.
+    })
+    return
+  }
 
   const context = getSynthAudioContext()
   if (!context) return
@@ -508,6 +549,7 @@ function App() {
   const [remaining, setRemaining] = useState(settings.focus * 60 + settings.focusSeconds)
   const [running, setRunning] = useState(false)
   const [endAt, setEndAt] = useState<number | null>(null)
+  const [stopwatchStartedAt, setStopwatchStartedAt] = useState<number | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -522,11 +564,19 @@ function App() {
     if (!settings.restoreSession) return
     try {
       const saved = JSON.parse(localStorage.getItem('pomofree-live-timer') || 'null') as {
-        endAt: number
+        endAt?: number
+        startedAt?: number
         mode: Mode
       } | null
-      if (!saved || saved.endAt <= Date.now()) return
+      if (!saved) return
       setMode(saved.mode)
+      if (saved.mode === 'stopwatch' && saved.startedAt) {
+        setRemaining(Math.max(0, Math.floor((Date.now() - saved.startedAt) / 1000)))
+        setStopwatchStartedAt(saved.startedAt)
+        setRunning(true)
+        return
+      }
+      if (!saved.endAt || saved.endAt <= Date.now()) return
       setRemaining(Math.max(0, Math.ceil((saved.endAt - Date.now()) / 1000)))
       setEndAt(saved.endAt)
       setRunning(true)
@@ -536,12 +586,14 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (running && endAt) {
+    if (running && mode === 'stopwatch' && stopwatchStartedAt) {
+      localStorage.setItem('pomofree-live-timer', JSON.stringify({ startedAt: stopwatchStartedAt, mode }))
+    } else if (running && endAt) {
       localStorage.setItem('pomofree-live-timer', JSON.stringify({ endAt, mode }))
     } else {
       localStorage.removeItem('pomofree-live-timer')
     }
-  }, [running, endAt, mode])
+  }, [running, endAt, mode, stopwatchStartedAt])
   const [session, setSession] = useState<Session | null>(null)
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
   const [syncError, setSyncError] = useState('')
@@ -588,7 +640,7 @@ function App() {
 
   const duration = getModeDuration(settings, mode)
   const progress = duration > 0 ? ((duration - remaining) / duration) * 100 : 0
-  const accent = mode === 'focus' ? '#ef7754' : '#78a58a'
+  const accent = mode === 'short' || mode === 'long' ? '#78a58a' : '#ef7754'
   const focusStreak = getFocusStreak(sessions)
   const weekStart = new Date()
   weekStart.setDate(weekStart.getDate() - 6)
@@ -605,6 +657,29 @@ function App() {
   const weekHours = weekSessions.reduce((total, item) =>
     total + ((item.durationSeconds ?? item.duration * 60) / 3600),
   0)
+  const todayKey = new Date().toISOString().slice(0, 10)
+  const studySessions = sessions.filter((item) =>
+    item.status !== 'live'
+    && (item.kind === 'focus' || item.kind === 'stopwatch'),
+  )
+  const todaySeconds = studySessions
+    .filter((item) => item.date === todayKey)
+    .reduce((total, item) => total + getSessionDurationSeconds(item), 0)
+  const weekSeconds = studySessions
+    .filter((item) => item.date >= weekStartKey)
+    .reduce((total, item) => total + getSessionDurationSeconds(item), 0)
+  const historyDayStats = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(weekStart)
+    day.setDate(day.getDate() + index)
+    const key = day.toISOString().slice(0, 10)
+    const items = studySessions.filter((item) => item.date === key)
+    return {
+      key,
+      label: day.toLocaleDateString(undefined, { weekday: 'short' }),
+      seconds: items.reduce((total, item) => total + getSessionDurationSeconds(item), 0),
+      sessions: items.length,
+    }
+  })
   const categoryStats = settings.categories.map((category) => ({
     ...category,
     sessions: weekSessions.filter((item) => item.categoryId === category.id).length,
@@ -615,13 +690,14 @@ function App() {
   } as CSSProperties
 
   const changeMode = useCallback((nextMode: Mode) => {
-    if (mode === 'focus' && nextMode !== 'focus') recordInterruptedSession()
+    if ((mode === 'focus' || mode === 'stopwatch') && nextMode !== mode) recordInterruptedSession()
     if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
     haptic(6)
     setMode(nextMode)
     setRunning(false)
     setEndAt(null)
-    setRemaining(getModeDuration(settings, nextMode))
+    setStopwatchStartedAt(null)
+    setRemaining(nextMode === 'stopwatch' ? 0 : getModeDuration(settings, nextMode))
   }, [settings, mode, liveSessionId, sessions, task, remaining, duration])
 
   useEffect(() => {
@@ -660,11 +736,11 @@ function App() {
 
   useEffect(() => {
     if (!window.pomofreeDesktop) return
-    void window.pomofreeDesktop.setDnd(settings.dnd && running && mode === 'focus')
+    void window.pomofreeDesktop.setDnd(settings.dnd && running && (mode === 'focus' || mode === 'stopwatch'))
   }, [settings.dnd, running, mode])
 
   useEffect(() => {
-    document.body.classList.toggle('deep-work', settings.deepWork && running && mode === 'focus')
+    document.body.classList.toggle('deep-work', settings.deepWork && running && (mode === 'focus' || mode === 'stopwatch'))
   }, [settings.deepWork, running, mode])
 
   useEffect(() => {
@@ -702,8 +778,10 @@ function App() {
   }, [session])
 
   useEffect(() => {
-    document.title = running ? `${formatTime(remaining)} · Pomofree` : 'Pomofree'
-  }, [remaining, running])
+    document.title = running
+      ? `${mode === 'stopwatch' ? formatStopwatch(remaining) : formatTime(remaining)} · Pomofree`
+      : 'Pomofree'
+  }, [remaining, running, mode])
 
 
   useEffect(() => {
@@ -757,6 +835,14 @@ function App() {
   }, [running, endAt])
 
   useEffect(() => {
+    if (!running || mode !== 'stopwatch' || stopwatchStartedAt === null) return
+    const tick = () => setRemaining(Math.max(0, Math.floor((Date.now() - stopwatchStartedAt) / 1000)))
+    tick()
+    const interval = window.setInterval(tick, 500)
+    return () => window.clearInterval(interval)
+  }, [running, mode, stopwatchStartedAt])
+
+  useEffect(() => {
     if (!running || !liveSessionId) return
     const updateLive = () => {
       setSessions((current) => {
@@ -775,7 +861,7 @@ function App() {
   }, [running, liveSessionId])
 
   useEffect(() => {
-    if (remaining !== 0 || !running || completionHandled.current) return
+    if (mode === 'stopwatch' || remaining !== 0 || !running || completionHandled.current) return
     completionHandled.current = true
     setRunning(false)
     setEndAt(null)
@@ -832,11 +918,46 @@ function App() {
       if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
       haptic(8)
       showFeedback('Timer paused')
+      if (mode === 'stopwatch') {
+        setStopwatchStartedAt(null)
+        if (liveSessionId) {
+          const adjustedStartedAt = new Date(Date.now() - remaining * 1000).toISOString()
+          setSessions((current) => current.map((item) =>
+            item.completedAt === liveSessionId
+              ? { ...item, startedAt: adjustedStartedAt, duration: Math.floor(remaining / 60), durationSeconds: remaining }
+              : item,
+          ))
+        }
+      }
       setRunning(false)
       setEndAt(null)
       return
     }
     void prepareBellAudio(settings)
+    if (mode === 'stopwatch') {
+      const startedAt = Date.now() - remaining * 1000
+      setStopwatchStartedAt(startedAt)
+      if (remaining === 0) {
+        const liveStartedAt = new Date().toISOString()
+        const live: PomodoroSession = {
+          date: liveStartedAt.slice(0, 10),
+          completedAt: liveStartedAt,
+          startedAt: liveStartedAt,
+          duration: 0,
+          task,
+          kind: 'stopwatch',
+          status: 'live',
+          categoryId: selectedCategoryId,
+        }
+        const next = [...sessions.filter((item) => item.status !== 'live'), live]
+        saveSessions(next)
+        setLiveSessionId(liveStartedAt)
+      }
+      setRunning(true)
+      haptic(12)
+      showFeedback('Stopwatch started')
+      return
+    }
     const seconds = remaining <= 0 ? duration : remaining
     if (remaining <= 0) setRemaining(duration)
     if (mode === 'focus') {
@@ -873,7 +994,8 @@ function App() {
     showFeedback('Timer reset')
     setRunning(false)
     setEndAt(null)
-    setRemaining(duration)
+    setStopwatchStartedAt(null)
+    setRemaining(mode === 'stopwatch' ? 0 : duration)
   }
 
   function skipInterval() {
@@ -910,7 +1032,8 @@ function App() {
         if (window.pomofreeDesktop) void window.pomofreeDesktop.setDnd(false)
         setRunning(false)
         setEndAt(null)
-        setRemaining(duration)
+        setStopwatchStartedAt(null)
+        setRemaining(mode === 'stopwatch' ? 0 : duration)
       } else if (event.key.toLowerCase() === 's') {
         skipInterval()
       } else if (event.key === '1') {
@@ -919,6 +1042,8 @@ function App() {
         changeMode('short')
       } else if (event.key === '3') {
         changeMode('long')
+      } else if (event.key === '4') {
+        changeMode('stopwatch')
       }
     }
 
@@ -1250,7 +1375,7 @@ function App() {
   }
 
   function recordInterruptedSession() {
-    if (mode !== 'focus') return
+    if (mode !== 'focus' && mode !== 'stopwatch') return
     const live = liveSessionId
       ? sessions.find((item) => item.completedAt === liveSessionId && item.status === 'live')
       : undefined
@@ -1268,7 +1393,7 @@ function App() {
         duration: Math.max(1, elapsedMinutes),
         durationSeconds: elapsedSeconds,
         task: live.task || task,
-        kind: 'focus',
+        kind: live.kind === 'stopwatch' ? 'stopwatch' : 'focus',
         status: 'partial',
         categoryId: live.categoryId || selectedCategoryId,
       }
@@ -1588,6 +1713,7 @@ function App() {
             ['focus', 'Focus'],
             ['short', 'Short break'],
             ['long', 'Long break'],
+            ['stopwatch', 'Stopwatch'],
           ] as [Mode, string][]).map(([key, label]) => (
             <button key={key} role="tab" aria-selected={mode === key} className={mode === key ? 'active' : ''} onClick={() => changeMode(key)}>
               {label}
@@ -1599,10 +1725,18 @@ function App() {
           <div className="timer-ring" style={ringStyle}>
             <div className="timer-inner">
               <span className="timer-mode">
-                {mode === 'focus' ? <Clock3 size={15} /> : <Coffee size={15} />}
-                {mode === 'focus' ? 'FOCUS' : mode === 'short' ? 'SHORT BREAK' : 'LONG BREAK'}
+                {mode === 'short' || mode === 'long' ? <Coffee size={15} /> : <Clock3 size={15} />}
+                {mode === 'focus'
+                  ? 'FOCUS'
+                  : mode === 'short'
+                    ? 'SHORT BREAK'
+                    : mode === 'long'
+                      ? 'LONG BREAK'
+                      : 'STOPWATCH'}
               </span>
-              <time className="timer-value">{formatTime(remaining)}</time>
+              <time className="timer-value">
+                {mode === 'stopwatch' ? formatStopwatch(remaining) : formatTime(remaining)}
+              </time>
             </div>
           </div>
 
@@ -1655,7 +1789,7 @@ function App() {
           <span><kbd>S</kbd> Skip</span>
           <span><kbd>R</kbd> Reset</span>
         </div>
-        {mode !== 'focus' && (
+        {(mode === 'short' || mode === 'long') && (
           <div className="break-suggestion" role="status">
             <Coffee size={16} />
             <span>{breakSuggestions[completedToday % breakSuggestions.length]}</span>
@@ -1882,8 +2016,9 @@ function App() {
                       }))}
                     >
                       <option value="rain">Soft Rain</option>
-                      <option value="fan">White Fan</option>
+                      <option value="forest">Forest</option>
                       <option value="ocean">Ocean Waves</option>
+                      <option value="fan">White Fan</option>
                       <option value="cafe">Cafe Hum</option>
                     </select>
                   </div>
@@ -2174,8 +2309,35 @@ function App() {
               </div>
             </div>
             <div className="history-summary">
-              <span>{sessions.filter((item) => item.status !== 'partial').length}</span>
-              <p>Completed · {sessions.filter((item) => item.status === 'partial').length} partial</p>
+              <div className="history-stat-grid">
+                <div>
+                  <strong>{formatFocusedDuration(todaySeconds)}</strong>
+                  <span>Today</span>
+                </div>
+                <div>
+                  <strong>{formatFocusedDuration(weekSeconds)}</strong>
+                  <span>7 days</span>
+                </div>
+                <div>
+                  <strong>{studySessions.length}</strong>
+                  <span>Sessions</span>
+                </div>
+              </div>
+            </div>
+            <div className="history-days" aria-label="Study time for the last seven days">
+              {historyDayStats.map((day) => {
+                const maxSeconds = Math.max(...historyDayStats.map((item) => item.seconds), 1)
+                return (
+                  <div className="history-day" key={day.key}>
+                    <span>{day.label}</span>
+                    <div className="history-day-bar" aria-hidden="true">
+                      <span style={{ width: `${day.seconds > 0 ? Math.max(8, day.seconds / maxSeconds * 100) : 0}%` }} />
+                    </div>
+                    <strong>{formatFocusedDuration(day.seconds)}</strong>
+                    <small>{day.sessions} session{day.sessions === 1 ? '' : 's'}</small>
+                  </div>
+                )
+              })}
             </div>
             <div className="history-list">
               {editingSessionId === 'new' && sessionDraft && (

@@ -8,7 +8,7 @@
     "name": "Pomofree",
     "email": "support@pomofree.app"
   },
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
